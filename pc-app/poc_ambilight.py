@@ -5,11 +5,11 @@ import numpy as np
 import bettercam
 
 # --- INSTELLINGEN ---
-COM_PORT = "COM5"      #poort van de PICO
+COM_PORT = "COM10"      #poort van de PICO
 BAUD_RATE = 921600
-NUM_LEDS = 24           # 3 x 8 doorverbonden LED's op Bus 0
+NUM_LEDS = 50           # 3 x 8 doorverbonden LED's op Bus 0
 TARGET_FPS = 60
-BRIGHTNESS = 0.5       # Veilig voor directe USB-voeding (max ~720 mA)
+BRIGHTNESS = 1      # Veilig voor directe USB-voeding (max ~720 mA)
 
 def build_packet(bus_id: int, rgb_array: np.ndarray) -> bytes:
     """Bouwt het OSCAP binaire pakketje: [0xAA, 0x55, BUS_ID, LEN_H, LEN_L, DATA...]"""
@@ -43,6 +43,9 @@ def main():
 
             # Pas veilige helderheid toe[cite: 1]
             led_colors = led_colors * BRIGHTNESS
+
+            # Zet kleurvolgorde om van RGB [0, 1, 2] naar BRG [2, 0, 1]
+            led_colors = led_colors[:, [0, 2, 1]]
 
             # Bouw pakket voor Bus 0 en verstuur[cite: 1]
             packet = build_packet(bus_id=0, rgb_array=led_colors)

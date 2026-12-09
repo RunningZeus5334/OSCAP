@@ -7,6 +7,17 @@ That's why I started **OSCAP**: a modular, zero-bottleneck Ambilight system desi
 ### How It Works
 The concept is straightforward: instead of intercepting a video cable, a lightweight PC application reads the screen edges directly from GPU memory, processes and averages the colors, and streams the data to a microcontroller—either **wired via USB** or **wirelessly over Wi-Fi**. Down the road, I also plan to integrate **Home Assistant** so other smart lights in the room can join the sync.
 
+## Documentation
+
+| Guide | Description |
+| --- | --- |
+| [Hardware architecture](docs/hardware.md) | Circuit design, specifications, and microcontroller pinout |
+| [Hardware assembly & testing](docs/hardware-setup.md) | PCB assembly and electrical safety checks |
+| [Bill of materials](docs/bom.md) | Component list, quantities, and datasheets |
+| [Software setup](docs/software-how-to-start.md) | Firmware flashing and PC application configuration |
+| [Schematics (PDF)](docs/Media/E-design.pdf) | View the electrical schematics |
+| [KiCad schematic source](hardware/E-design/OSCAP/OSCAP.kicad_sch) | Open or edit the schematic in KiCad |
+
 ### The OSCAP-Box (Hardware Highlights)
 * **Flexible Power Input:** Equipped with two different barrel jack sizes alongside a screw terminal input, supporting anything from **5V up to 24V** without forcing you to cut up your power supply cables.
 * **Multi Microcontroller Support** The system uses [platformIO](https://platformio.org/) so that it can run on almost any microcontroller. 
@@ -28,7 +39,7 @@ Whether you want to build it on a breadboard or order custom PCBs and 3D-print t
 
 * **v0.1 — Proof of Concept (Completed)**
   Initial hardware setup tested with a lightweight script to capture screen colors and drive addressable LEDs via USB.
-* **v0.3 — Full Documentation & Bill of Materials**
+* **v0.3 — Full Documentation & Bill of Materials (Completed)**
   Publication of the initial electrical schematics, Bill of Materials (BOM), and hardware documentation for OSCAP.
 * **v0.5 — Sampling Engine & HDR Optimization** *(Optional Alpha Release)*
   Release of the screen-capture and color-sampling engine, including system requirement benchmarks. *(Depending on community interest, an early Alpha release may be published at this stage).*
