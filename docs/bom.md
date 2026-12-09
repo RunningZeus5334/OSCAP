@@ -1,5 +1,7 @@
 # Electrical Design Bill of Materials
 
+**Project documentation:** [README](../README.md) | [Hardware](hardware.md) | [Assembly & testing](hardware-setup.md) | [Software setup](software-how-to-start.md) | [Schematics (PDF)](Media/E-design.pdf) | [KiCad schematic source](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
+
 The table below visualizes the [electrical design BOM](../hardware/E-design/BOM/OSCAP.csv). The CSV is the source of truth; fields not supplied in the CSV are shown as —.
 Prices may be incorrect. These prices were looked up on 19-11-2026.
 

@@ -1,6 +1,16 @@
 # OSCAP Hardware Architecture & Circuit Design (v0.3)
 
+**Project documentation:** [README](../README.md) | [Assembly & testing](hardware-setup.md) | [BOM](bom.md) | [Software setup](software-how-to-start.md) | [Schematics (PDF)](Media/E-design.pdf) | [KiCad schematic source](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
+
 The **OSCAP-Box** is designed as a universal, foolproof controller for addressable RGB (ARGB) LED strips. It acts as a high-speed, galvanically isolated bridge between your PC and up to **4 independent LED data buses**, supporting input voltages from **5V up to 24V** without risking damage to your PC's USB port.
+
+---
+
+## Design files
+
+* [Electrical schematics (PDF)](Media/E-design.pdf)
+* [Editable KiCad schematic](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
+* [Bill of materials](bom.md)
 
 ---
 

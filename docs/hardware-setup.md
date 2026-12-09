@@ -1,5 +1,7 @@
 # Hardware Assembly & Testing Guide — OSCAP-Box (v0.3)
 
+**Project documentation:** [README](../README.md) | [Hardware](hardware.md) | [BOM](bom.md) | [Software setup](software-how-to-start.md) | [Schematics (PDF)](Media/E-design.pdf) | [KiCad schematic source](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
+
 This guide covers soldering, assembling, and performing mandatory electrical safety checks on the official **OSCAP-Box PCB** before installing any microcontroller or LED strips.
 
 > **Note for Custom / Perfboard Builders:** The official Gerber files are provided so builders only need to solder components onto the custom PCB. If you choose to build the circuit on perfboard or a custom carrier without the official PCB, it is assumed you already have intermediate-to-advanced electronics assembly experience.
@@ -56,4 +58,4 @@ Several integrated circuits on the OSCAP-Box—specifically the **TI ISO6440DWR*
 2. Verify that your external power supply voltage (**5V, 12V, or 24V**) matches the voltage rating printed on your **3-pin addressable LED strip** (`V+`, `Data`, `GND`).
 3. Connect up to 4 independent LED strips to screw terminals **`J1` (Bus 0)** through **`J4` (Bus 3)**.
    * *Tip:* Keep the data wire length between the OSCAP-Box and the first LED of each strip under **1.5–2 meters** to prevent 800 kHz signal degradation.
-4. Insert your **Raspberry Pi Pico (W / 2 W)** or **ESP32-C3-DevKitM-1** into the female headers and proceed to **`software-setup.md`**.
+4. Insert your **Raspberry Pi Pico (W / 2 W)** or **ESP32-C3-DevKitM-1** into the female headers and proceed to the [software setup guide](software-how-to-start.md).

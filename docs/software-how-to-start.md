@@ -1,5 +1,7 @@
 # Software Setup, Flashing & Configuration Guide — OSCAP (v0.3)
 
+**Project documentation:** [README](../README.md) | [Hardware](hardware.md) | [Assembly & testing](hardware-setup.md) | [BOM](bom.md) | [Schematics (PDF)](Media/E-design.pdf) | [KiCad schematic source](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
+
 This guide covers flashing the microcontroller firmware for the first time, configuring your monitor edges, LED counts, and color order, and starting the live screen-capture sync.
 
 ---
