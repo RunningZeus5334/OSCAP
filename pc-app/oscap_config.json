@@ -1,0 +1,48 @@
+{
+  "com_port": "COM10",
+  "baud_rate": 921600,
+  "target_fps": 60,
+  "monitor_idx": 0,
+  "brightness": 1.0,
+  "smoothing": 0.1,
+  "hdr_saturation": 2.0,
+  "sample_depth": 0.07,
+  "strips": [
+    {
+      "name": "Bovenbalk Hoogslaper (Deel 1)",
+      "bus_id": 0,
+      "start_led": 15,
+      "end_led": 34,
+      "color_order": "RBG",
+      "reversed": false,
+      "x1": 0.0,
+      "y1": 0.04,
+      "x2": 1.0,
+      "y2": 0.04
+    },
+    {
+      "name": "Rechterzijde (Deel 2)",
+      "bus_id": 0,
+      "start_led": 35,
+      "end_led": 49,
+      "color_order": "RBG",
+      "reversed": false,
+      "x1": 0.97,
+      "y1": 0.0,
+      "x2": 0.97,
+      "y2": 1.0
+    },
+    {
+      "name": "Linkerzijde",
+      "bus_id": 0,
+      "start_led": 0,
+      "end_led": 14,
+      "color_order": "RBG",
+      "reversed": true,
+      "x1": 0.03,
+      "y1": 0.021,
+      "x2": 0.03,
+      "y2": 1.0
+    }
+  ]
+}

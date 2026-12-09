@@ -6783,6 +6783,12 @@
 		(uuid "3ca4059d-a4c6-47b3-a768-92fade4ae87d")
 	)
 	(junction
+		(at 60.96 161.29)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "3e500d58-827f-42ff-a0b7-196f4dafe89a")
+	)
+	(junction
 		(at 138.43 102.87)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -6877,6 +6883,12 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "8e007b93-0de8-4b5c-ad07-7c692c0d31fa")
+	)
+	(junction
+		(at 60.96 140.97)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "91543c4e-14f0-4d39-b03c-8b57736b7580")
 	)
 	(junction
 		(at 118.11 175.26)
@@ -7995,6 +8007,16 @@
 		)
 		(uuid "3da3e975-fd17-4a8d-bca9-625d68857b1b")
 	)
+	(wire
+		(pts
+			(xy 60.96 140.97) (xy 85.09 140.97)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3e4ec421-2d82-461d-a75b-ca0ed4af7668")
+	)
 	(polyline
 		(pts
 			(xy 134.62 198.12) (xy 134.62 138.43)
@@ -8048,7 +8070,7 @@
 	)
 	(wire
 		(pts
-			(xy 57.15 161.29) (xy 90.17 161.29)
+			(xy 57.15 161.29) (xy 60.96 161.29)
 		)
 		(stroke
 			(width 0)
@@ -8599,7 +8621,7 @@
 	)
 	(wire
 		(pts
-			(xy 41.91 140.97) (xy 85.09 140.97)
+			(xy 41.91 140.97) (xy 60.96 140.97)
 		)
 		(stroke
 			(width 0)
@@ -8999,6 +9021,16 @@
 	)
 	(wire
 		(pts
+			(xy 60.96 154.94) (xy 60.96 161.29)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "9f48470e-8594-4faa-82bc-ae1ba17dead8")
+	)
+	(wire
+		(pts
 			(xy 201.93 152.4) (xy 163.83 152.4)
 		)
 		(stroke
@@ -9299,6 +9331,16 @@
 	)
 	(wire
 		(pts
+			(xy 60.96 161.29) (xy 90.17 161.29)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "bc0dd359-0f25-48ed-95c5-1bc836ae7bb6")
+	)
+	(wire
+		(pts
 			(xy 247.65 54.61) (xy 247.65 121.92)
 		)
 		(stroke
@@ -9536,6 +9578,16 @@
 			(type default)
 		)
 		(uuid "d2e1d5cb-b67e-4429-a725-c283f12fd701")
+	)
+	(wire
+		(pts
+			(xy 60.96 147.32) (xy 60.96 140.97)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "d4adf3ec-e604-42f9-8abc-762e34bb5155")
 	)
 	(wire
 		(pts
@@ -10872,6 +10924,88 @@
 		)
 	)
 	(symbol
+		(lib_id "Device:C")
+		(at 60.96 151.13 180)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "2af48066-755b-418b-ace7-b4b3e4e71a34")
+		(property "Reference" "C9"
+			(at 64.77 149.8599 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" "470µF"
+			(at 64.77 152.3999 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(property "Footprint" ""
+			(at 59.9948 147.32 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 60.96 151.13 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Unpolarized capacitor"
+			(at 60.96 151.13 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "818b7437-e50b-4cbb-9368-f4ed85e94389")
+		)
+		(pin "2"
+			(uuid "1a5660be-cc17-4d67-9782-3e60617340b1")
+		)
+		(instances
+			(project "OSCAP"
+				(path "/9ffcd33a-b05e-48a7-a526-b32dbd8ecacc"
+					(reference "C9")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "Switch:SW_Push")
 		(at 248.92 142.24 270)
 		(unit 1)
@@ -11884,7 +12018,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "Polyfuse_12A"
+		(property "Value" "Polyfuse_10-12A"
 			(at 39.37 175.2599 0)
 			(show_name no)
 			(do_not_autoplace no)
