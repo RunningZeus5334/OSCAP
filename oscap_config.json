@@ -1,0 +1,60 @@
+{
+  "com_port": "COM10",
+  "baud_rate": 921600,
+  "target_fps": 30,
+  "monitor_idx": 0,
+  "brightness": 0.8,
+  "smoothing": 0.35,
+  "hdr_saturation": 2.0,
+  "sample_depth": 0.08,
+  "strips": [
+    {
+      "name": "Bovenbalk Hoogslaper (Deel 1)",
+      "bus_id": 0,
+      "start_led": 14,
+      "end_led": 34,
+      "color_order": "RBG",
+      "reversed": false,
+      "x1": 0.037,
+      "y1": 0.039,
+      "x2": 0.96,
+      "y2": 0.032
+    },
+    {
+      "name": "Rechterzijde (Deel 2)",
+      "bus_id": 0,
+      "start_led": 35,
+      "end_led": 49,
+      "color_order": "BRG",
+      "reversed": false,
+      "x1": 0.973,
+      "y1": 0.036,
+      "x2": 0.971,
+      "y2": 0.943
+    },
+    {
+      "name": "Links",
+      "bus_id": 0,
+      "start_led": 0,
+      "end_led": 13,
+      "color_order": "RBG",
+      "reversed": true,
+      "x1": 0.023,
+      "y1": 0.036,
+      "x2": 0.029,
+      "y2": 0.946
+    }
+  ],
+  "color_calibration": {
+    "gain_r": 0.9,
+    "gain_g": 0.9,
+    "gain_b": 0.8,
+    "gamma_r": 1.12,
+    "gamma_g": 1.12,
+    "gamma_b": 1.06,
+    "hue_shift_warm": -18.0,
+    "hue_shift_cyan": -11.0,
+    "hue_shift_purple": 17.0,
+    "black_cutoff": 10.0
+  }
+}
