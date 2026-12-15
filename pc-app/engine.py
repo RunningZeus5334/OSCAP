@@ -8,11 +8,7 @@ import time
 import numpy as np
 import serial
 import serial.tools.list_ports
-
-try:
-    import bettercam
-except ImportError:
-    bettercam = None
+import subprocess
 
 COLOR_ORDERS = {
     "RGB": [0, 1, 2],
@@ -260,6 +256,35 @@ def list_candidate_ports() -> list[str]:
     preferred_vids = {0x2E8A, 0x10C4, 0x1A86, 0x303A}
     ports.sort(key=lambda p: (0 if p.vid in preferred_vids else 1, p.device))
     return [p.device for p in ports]
+
+
+def stop_background_daemon() -> None:
+    """Signals any running oscap_daemon.exe via Win32 Named Event to release the COM port."""
+    if sys.platform != "win32":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        EVENT_MODIFY_STATE = 0x0002
+        h_event = kernel32.OpenEventA(EVENT_MODIFY_STATE, False, b"Local\\OSCAP_Stop_Daemon_Event")
+        if h_event:
+            kernel32.SetEvent(h_event)
+            kernel32.CloseHandle(h_event)
+            time.sleep(0.25)
+    except Exception:
+        pass
+
+
+def start_background_daemon() -> bool:
+    """Launches the lightweight C++ system-tray daemon (oscap_daemon.exe)."""
+    if sys.platform != "win32":
+        return False
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    daemon_path = os.path.join(base_dir, "oscap_daemon.exe")
+    if not os.path.isfile(daemon_path):
+        return False
+    DETACHED_PROCESS = 0x00000008
+    subprocess.Popen([daemon_path], cwd=base_dir, creationflags=DETACHED_PROCESS)
+    return True
 
 
 class OscapEngine:

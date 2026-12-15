@@ -154,6 +154,10 @@ double get_process_ram_mb() {
     return 0.0;
 }
 
+void trim_unused_working_set() {
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
 } // namespace
 
 struct OscapEngineHandle {
@@ -176,6 +180,9 @@ struct OscapEngineHandle {
     std::mutex telem_mutex;
     OscapTelemetry telemetry{};
 
+    // Reusable packet scratch buffer to avoid per-frame heap allocations
+    std::vector<uint8_t> pkt_scratch;
+
     OscapEngineHandle() {
         config.baud_rate = 921600;
         config.target_fps = 165;
@@ -185,6 +192,7 @@ struct OscapEngineHandle {
         config.hdr_saturation = 1.45f;
         config.sample_depth = 0.12f;
         config.calibration = {1.0f, 0.92f, 0.80f, 1.0f, 1.12f, 1.08f, -6.0f, 4.0f, 8.0f, 5.0f};
+        pkt_scratch.reserve(1024);
     }
 
     ~OscapEngineHandle() {
@@ -192,17 +200,17 @@ struct OscapEngineHandle {
     }
 
     bool send_packet(uint8_t cmd_or_bus, const uint8_t* payload, uint16_t len, uint64_t& bytes_accum) {
-        std::vector<uint8_t> pkt(5 + len);
-        pkt[0] = 0xAA;
-        pkt[1] = 0x55;
-        pkt[2] = cmd_or_bus;
-        pkt[3] = static_cast<uint8_t>((len >> 8) & 0xFF);
-        pkt[4] = static_cast<uint8_t>(len & 0xFF);
+        pkt_scratch.resize(5 + static_cast<size_t>(len));
+        pkt_scratch[0] = 0xAA;
+        pkt_scratch[1] = 0x55;
+        pkt_scratch[2] = cmd_or_bus;
+        pkt_scratch[3] = static_cast<uint8_t>((len >> 8) & 0xFF);
+        pkt_scratch[4] = static_cast<uint8_t>(len & 0xFF);
         if (len > 0 && payload != nullptr) {
-            std::memcpy(pkt.data() + 5, payload, len);
+            std::memcpy(pkt_scratch.data() + 5, payload, len);
         }
-        if (serial.write_bytes(pkt.data(), pkt.size())) {
-            bytes_accum += pkt.size();
+        if (serial.write_bytes(pkt_scratch.data(), pkt_scratch.size())) {
+            bytes_accum += pkt_scratch.size();
             return true;
         }
         return false;
@@ -252,6 +260,8 @@ struct OscapEngineHandle {
         std::unordered_map<int, int> cached_bus_orders;
         std::unordered_map<int, std::vector<RgbFloat>> prev_bus_colors;
         std::vector<uint8_t> rx_buf;
+        std::vector<uint8_t> preview_scratch;
+        std::vector<uint8_t> wire_scratch;
 
         SYSTEM_INFO sys_info{};
         GetSystemInfo(&sys_info);
@@ -296,7 +306,6 @@ struct OscapEngineHandle {
 
             poll_buttons(rx_buf, bytes_accum);
 
-            // Check Wizard Test Override
             TestOverrideState ov_copy{};
             {
                 std::lock_guard<std::mutex> lock(override_mutex);
@@ -313,8 +322,8 @@ struct OscapEngineHandle {
                 }
 
                 size_t n_leds = ov_copy.colors.size();
-                std::vector<uint8_t> preview_rgb(n_leds * 3);
-                std::vector<uint8_t> wire_bytes(n_leds * 3);
+                preview_scratch.resize(n_leds * 3);
+                wire_scratch.resize(n_leds * 3);
 
                 for (size_t i = 0; i < n_leds; ++i) {
                     RgbFloat c = ov_copy.colors[i];
@@ -325,18 +334,18 @@ struct OscapEngineHandle {
                     uint8_t ug = static_cast<uint8_t>(clampf(c.g, 0.0f, 255.0f));
                     uint8_t ub = static_cast<uint8_t>(clampf(c.b, 0.0f, 255.0f));
 
-                    preview_rgb[i * 3 + 0] = ur;
-                    preview_rgb[i * 3 + 1] = ug;
-                    preview_rgb[i * 3 + 2] = ub;
-                    map_color_order(ov_copy.color_order, ur, ug, ub, &wire_bytes[i * 3]);
+                    preview_scratch[i * 3 + 0] = ur;
+                    preview_scratch[i * 3 + 1] = ug;
+                    preview_scratch[i * 3 + 2] = ub;
+                    map_color_order(ov_copy.color_order, ur, ug, ub, &wire_scratch[i * 3]);
                 }
 
                 {
                     std::lock_guard<std::mutex> lock(preview_mutex);
-                    latest_preview[ov_copy.bus_id] = std::move(preview_rgb);
+                    latest_preview[ov_copy.bus_id] = preview_scratch;
                 }
 
-                send_packet(static_cast<uint8_t>(ov_copy.bus_id), wire_bytes.data(), static_cast<uint16_t>(wire_bytes.size()), bytes_accum);
+                send_packet(static_cast<uint8_t>(ov_copy.bus_id), wire_scratch.data(), static_cast<uint16_t>(wire_scratch.size()), bytes_accum);
                 last_keepalive = loop_start;
                 Sleep(25);
                 continue;
@@ -348,6 +357,7 @@ struct OscapEngineHandle {
                 if (capturer.monitor_index() >= 0) {
                     capturer.shutdown();
                     has_frame = false;
+                    trim_unused_working_set();
                 }
                 if (std::chrono::duration<double>(loop_start - last_keepalive).count() >= 0.5) {
                     send_packet(kCmdKeepalive, nullptr, 0, bytes_accum);
@@ -374,10 +384,11 @@ struct OscapEngineHandle {
                 }
                 has_frame = false;
                 state_dirty.store(true);
+                // Release temporary D3DCompile / shader setup pages immediately
+                trim_unused_working_set();
             }
 
             auto work_start = Clock::now();
-            // Non-blocking poll (timeout_ms = 0) so we hit 165 FPS without DXGI sleep overhead
             CaptureStatus status = capturer.grab_downscaled_frame(frame_rgb, 0);
             if (status == CaptureStatus::NewFrame) {
                 has_frame = true;
@@ -396,7 +407,6 @@ struct OscapEngineHandle {
                 continue;
             }
 
-            // Re-sample 160x90 frame only when a new frame arrived or strip config changed
             if (status == CaptureStatus::NewFrame || state_dirty.exchange(false)) {
                 constexpr int W = DxgiGpuDownscaler::kOutWidth;
                 constexpr int H = DxgiGpuDownscaler::kOutHeight;
@@ -466,8 +476,8 @@ struct OscapEngineHandle {
                     prev = target;
                 }
 
-                std::vector<uint8_t> preview_rgb(target.size() * 3);
-                std::vector<uint8_t> wire_bytes(target.size() * 3);
+                preview_scratch.resize(target.size() * 3);
+                wire_scratch.resize(target.size() * 3);
                 int order = cached_bus_orders[bus_id];
 
                 for (size_t i = 0; i < target.size(); ++i) {
@@ -480,19 +490,19 @@ struct OscapEngineHandle {
                     uint8_t ug = static_cast<uint8_t>(clampf(prev[i].g, 0.0f, 255.0f));
                     uint8_t ub = static_cast<uint8_t>(clampf(prev[i].b, 0.0f, 255.0f));
 
-                    preview_rgb[i * 3 + 0] = ur;
-                    preview_rgb[i * 3 + 1] = ug;
-                    preview_rgb[i * 3 + 2] = ub;
+                    preview_scratch[i * 3 + 0] = ur;
+                    preview_scratch[i * 3 + 1] = ug;
+                    preview_scratch[i * 3 + 2] = ub;
 
-                    map_color_order(order, ur, ug, ub, &wire_bytes[i * 3]);
+                    map_color_order(order, ur, ug, ub, &wire_scratch[i * 3]);
                 }
 
                 {
                     std::lock_guard<std::mutex> lock(preview_mutex);
-                    latest_preview[bus_id] = std::move(preview_rgb);
+                    latest_preview[bus_id] = preview_scratch;
                 }
 
-                send_packet(static_cast<uint8_t>(bus_id), wire_bytes.data(), static_cast<uint16_t>(wire_bytes.size()), bytes_accum);
+                send_packet(static_cast<uint8_t>(bus_id), wire_scratch.data(), static_cast<uint16_t>(wire_scratch.size()), bytes_accum);
             }
 
             double work_ms = std::chrono::duration<double, std::milli>(Clock::now() - work_start).count();
@@ -589,6 +599,7 @@ OSCAP_API int32_t oscap_connect(OscapEngineHandle* engine, const char* port) {
 
     engine->worker_running.store(true);
     engine->worker_thread = std::thread(&OscapEngineHandle::worker_loop, engine);
+    trim_unused_working_set();
     return 1;
 }
 

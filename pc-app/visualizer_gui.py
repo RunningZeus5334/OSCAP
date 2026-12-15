@@ -10,6 +10,8 @@ from engine import (
     list_candidate_ports,
     load_config,
     save_config,
+    start_background_daemon,
+    stop_background_daemon,
 )
 
 # --- OSCAP Obsidian Studio Palette ---
@@ -676,6 +678,19 @@ class OscapVisualizerApp:
             command=self._toggle_engine,
         )
         self.start_btn.pack(side=tk.LEFT)
+
+        FlatButton(
+            ctrl_bar,
+            text="⬇  Background Tray",
+            bg=BG_ELEVATED,
+            hover_bg="#334155",
+            fg=ACCENT_CYAN,
+            padx=12,
+            pady=5,
+            font=("Segoe UI", 8, "bold"),
+            command=self._switch_to_background_service,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+
 
         # ================= MAIN BODY CONTAINER =================
         body = tk.Frame(self.root, bg=BG_ROOT)
@@ -1477,8 +1492,20 @@ class OscapVisualizerApp:
     # --- Connection & Sync Controls ---
 
     def _auto_connect_startup(self):
+        stop_background_daemon()
         if not self.engine.connect(self.com_var.get()):
             self.engine.connect("AUTO")
+
+    def _switch_to_background_service(self):
+        self._apply_and_save()
+        self.engine.destroy()
+        if start_background_daemon():
+            self.root.destroy()
+        else:
+            messagebox.showwarning(
+                "OSCAP Background Service",
+                "oscap_daemon.exe niet gevonden. Draai eerst cpp-backend\\loop\\build.bat.",
+            )
 
     def _auto_detect_port(self):
         self.status_pill.config(text="  ● Scanning Ports...  ", fg=ACCENT_AMBER)
