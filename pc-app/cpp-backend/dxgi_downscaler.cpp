@@ -1,0 +1,316 @@
+#include "dxgi_downscaler.h"
+#include <d3dcompiler.h>
+#include <cstring>
+
+namespace {
+
+const char* kDownscaleHlsl = R"(
+Texture2D screenTex : register(t0);
+SamplerState linearSamp : register(s0);
+
+cbuffer Params : register(b0) {
+    float2 invOutSize;
+    float2 pad;
+};
+
+struct VSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+    return o;
+}
+
+// 4-tap bilinear box filter (16 source pixels averaged per output pixel)
+float4 PSMain(VSOut inp) : SV_TARGET {
+    float2 d = invOutSize * 0.25f;
+    float4 c0 = screenTex.Sample(linearSamp, inp.uv + float2(-d.x, -d.y));
+    float4 c1 = screenTex.Sample(linearSamp, inp.uv + float2( d.x, -d.y));
+    float4 c2 = screenTex.Sample(linearSamp, inp.uv + float2(-d.x,  d.y));
+    float4 c3 = screenTex.Sample(linearSamp, inp.uv + float2( d.x,  d.y));
+    return (c0 + c1 + c2 + c3) * 0.25f;
+}
+)";
+
+struct alignas(16) ShaderParams {
+    float inv_out_w;
+    float inv_out_h;
+    float pad0;
+    float pad1;
+};
+
+} // namespace
+
+DxgiGpuDownscaler::DxgiGpuDownscaler() = default;
+
+DxgiGpuDownscaler::~DxgiGpuDownscaler() {
+    shutdown();
+}
+
+void DxgiGpuDownscaler::shutdown() {
+    duplication_.reset();
+    staging_tex_.reset();
+    rtv_.reset();
+    rt_tex_.reset();
+    cb_params_.reset();
+    sampler_.reset();
+    ps_.reset();
+    vs_.reset();
+    context_.reset();
+    device_.reset();
+    monitor_idx_ = -1;
+}
+
+bool DxgiGpuDownscaler::initialize(int monitor_idx) {
+    shutdown();
+
+    D3D_FEATURE_LEVEL feature_levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0
+    };
+    D3D_FEATURE_LEVEL achieved{};
+
+    HRESULT hr = D3D11CreateDevice(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        feature_levels,
+        2,
+        D3D11_SDK_VERSION,
+        device_.put(),
+        &achieved,
+        context_.put()
+    );
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    if (!create_d3d_resources()) {
+        shutdown();
+        return false;
+    }
+
+    if (!init_duplication(monitor_idx)) {
+        shutdown();
+        return false;
+    }
+
+    monitor_idx_ = monitor_idx;
+    return true;
+}
+
+bool DxgiGpuDownscaler::create_d3d_resources() {
+    ComPtr<ID3DBlob> vs_blob;
+    ComPtr<ID3DBlob> ps_blob;
+    ComPtr<ID3DBlob> err_blob;
+
+    HRESULT hr = D3DCompile(
+        kDownscaleHlsl, std::strlen(kDownscaleHlsl),
+        nullptr, nullptr, nullptr,
+        "VSMain", "vs_5_0", 0, 0,
+        vs_blob.put(), err_blob.put()
+    );
+    if (FAILED(hr)) return false;
+
+    hr = D3DCompile(
+        kDownscaleHlsl, std::strlen(kDownscaleHlsl),
+        nullptr, nullptr, nullptr,
+        "PSMain", "ps_5_0", 0, 0,
+        ps_blob.put(), err_blob.put()
+    );
+    if (FAILED(hr)) return false;
+
+    if (FAILED(device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, vs_.put()))) {
+        return false;
+    }
+    if (FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, ps_.put()))) {
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC samp_desc{};
+    samp_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samp_desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samp_desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samp_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samp_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    samp_desc.MinLOD = 0.0f;
+    samp_desc.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(device_->CreateSamplerState(&samp_desc, sampler_.put()))) {
+        return false;
+    }
+
+    ShaderParams params{};
+    params.inv_out_w = 1.0f / static_cast<float>(kOutWidth);
+    params.inv_out_h = 1.0f / static_cast<float>(kOutHeight);
+
+    D3D11_BUFFER_DESC cb_desc{};
+    cb_desc.ByteWidth = sizeof(ShaderParams);
+    cb_desc.Usage = D3D11_USAGE_IMMUTABLE;
+    cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+    D3D11_SUBRESOURCE_DATA cb_init{};
+    cb_init.pSysMem = &params;
+    if (FAILED(device_->CreateBuffer(&cb_desc, &cb_init, cb_params_.put()))) {
+        return false;
+    }
+
+    // GPU RenderTarget texture (160x90)
+    D3D11_TEXTURE2D_DESC rt_desc{};
+    rt_desc.Width = kOutWidth;
+    rt_desc.Height = kOutHeight;
+    rt_desc.MipLevels = 1;
+    rt_desc.ArraySize = 1;
+    rt_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    rt_desc.SampleDesc.Count = 1;
+    rt_desc.Usage = D3D11_USAGE_DEFAULT;
+    rt_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device_->CreateTexture2D(&rt_desc, nullptr, rt_tex_.put()))) {
+        return false;
+    }
+    if (FAILED(device_->CreateRenderTargetView(rt_tex_.get(), nullptr, rtv_.put()))) {
+        return false;
+    }
+
+    // CPU-readable Staging texture (160x90 -> only 57.6 KB)
+    D3D11_TEXTURE2D_DESC st_desc = rt_desc;
+    st_desc.Usage = D3D11_USAGE_STAGING;
+    st_desc.BindFlags = 0;
+    st_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device_->CreateTexture2D(&st_desc, nullptr, staging_tex_.put()))) {
+        return false;
+    }
+
+    return true;
+}
+
+bool DxgiGpuDownscaler::init_duplication(int monitor_idx) {
+    duplication_.reset();
+
+    ComPtr<IDXGIDevice> dxgi_device;
+    if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), dxgi_device.put_void()))) {
+        return false;
+    }
+
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgi_device->GetAdapter(adapter.put()))) {
+        return false;
+    }
+
+    ComPtr<IDXGIOutput> output;
+    if (FAILED(adapter->EnumOutputs(static_cast<UINT>(monitor_idx), output.put()))) {
+        // Fallback to primary output 0 if requested index is unavailable
+        if (FAILED(adapter->EnumOutputs(0, output.put()))) {
+            return false;
+        }
+    }
+
+    ComPtr<IDXGIOutput1> output1;
+    if (FAILED(output->QueryInterface(__uuidof(IDXGIOutput1), output1.put_void()))) {
+        return false;
+    }
+
+    HRESULT hr = output1->DuplicateOutput(device_.get(), duplication_.put());
+    return SUCCEEDED(hr);
+}
+
+CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out_rgb, int timeout_ms) {
+    if (!duplication_) {
+        if (monitor_idx_ < 0 || !init_duplication(monitor_idx_)) {
+            return CaptureStatus::Error;
+        }
+    }
+
+    DXGI_OUTDUPL_FRAME_INFO frame_info{};
+    ComPtr<IDXGIResource> desktop_res;
+    HRESULT hr = duplication_->AcquireNextFrame(static_cast<UINT>(timeout_ms), &frame_info, desktop_res.put());
+
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+        return CaptureStatus::NoNewFrame;
+    }
+    if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+        duplication_.reset();
+        return CaptureStatus::Error;
+    }
+    if (FAILED(hr)) {
+        return CaptureStatus::Error;
+    }
+
+    // Ensure ReleaseFrame is always called
+    struct FrameReleaser {
+        IDXGIOutputDuplication* dup;
+        ~FrameReleaser() { if (dup) dup->ReleaseFrame(); }
+    } releaser{duplication_.get()};
+
+    if (frame_info.LastPresentTime.QuadPart == 0) {
+        return CaptureStatus::NoNewFrame;
+    }
+
+    ComPtr<ID3D11Texture2D> desktop_tex;
+    if (FAILED(desktop_res->QueryInterface(__uuidof(ID3D11Texture2D), desktop_tex.put_void()))) {
+        return CaptureStatus::Error;
+    }
+
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(device_->CreateShaderResourceView(desktop_tex.get(), nullptr, srv.put()))) {
+        return CaptureStatus::Error;
+    }
+
+    // Downscale on GPU to 160x90
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(kOutWidth);
+    vp.Height = static_cast<float>(kOutHeight);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+
+    ID3D11RenderTargetView* rtv_ptr = rtv_.get();
+    ID3D11ShaderResourceView* srv_ptr = srv.get();
+    ID3D11SamplerState* samp_ptr = sampler_.get();
+    ID3D11Buffer* cb_ptr = cb_params_.get();
+
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(vs_.get(), nullptr, 0);
+    context_->PSSetShader(ps_.get(), nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &cb_ptr);
+    context_->PSSetShaderResources(0, 1, &srv_ptr);
+    context_->PSSetSamplers(0, 1, &samp_ptr);
+    context_->RSSetViewports(1, &vp);
+    context_->OMSetRenderTargets(1, &rtv_ptr, nullptr);
+
+    context_->Draw(3, 0);
+
+    // Unbind SRV before next frame
+    ID3D11ShaderResourceView* null_srv = nullptr;
+    context_->PSSetShaderResources(0, 1, &null_srv);
+
+    // Copy 160x90 texture to CPU staging memory
+    context_->CopyResource(staging_tex_.get(), rt_tex_.get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(staging_tex_.get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return CaptureStatus::Error;
+    }
+
+    out_rgb.resize(static_cast<size_t>(kOutWidth) * kOutHeight * 3);
+    const uint8_t* src_base = static_cast<const uint8_t*>(mapped.pData);
+    uint8_t* dst = out_rgb.data();
+
+    for (int y = 0; y < kOutHeight; ++y) {
+        const uint8_t* row = src_base + static_cast<size_t>(y) * mapped.RowPitch;
+        for (int x = 0; x < kOutWidth; ++x) {
+            // BGRA -> RGB
+            dst[0] = row[x * 4 + 2];
+            dst[1] = row[x * 4 + 1];
+            dst[2] = row[x * 4 + 0];
+            dst += 3;
+        }
+    }
+
+    context_->Unmap(staging_tex_.get(), 0);
+    return CaptureStatus::NewFrame;
+}

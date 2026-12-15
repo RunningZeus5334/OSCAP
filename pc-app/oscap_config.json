@@ -1,7 +1,7 @@
 {
   "com_port": "COM10",
   "baud_rate": 921600,
-  "target_fps": 60,
+  "target_fps": 30,
   "monitor_idx": 0,
   "brightness": 1.0,
   "smoothing": 0.1,
@@ -44,5 +44,17 @@
       "x2": 0.03,
       "y2": 1.0
     }
-  ]
+  ],
+  "color_calibration": {
+    "gain_r": 1.0,
+    "gain_g": 0.92,
+    "gain_b": 0.8,
+    "gamma_r": 1.0,
+    "gamma_g": 1.12,
+    "gamma_b": 1.08,
+    "hue_shift_warm": -6.0,
+    "hue_shift_cyan": 4.0,
+    "hue_shift_purple": 8.0,
+    "black_cutoff": 5.0
+  }
 }

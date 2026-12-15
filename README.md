@@ -62,4 +62,4 @@ OSCAP is dual-licensed depending on the type of files:
 
 ## AI Disclosure & Code Quality
 
-Parts of the codebase, documentation, and architectural brainstorming for OSCAP were developed with the assistance of AI tools. However, **no code is blindly merged**: every line of generated code is thoroughly reviewed, refactored, and tested on real hardware before being committed to this repository to ensure reliability, performance, and safety.
+Parts of the codebase, documentation, and architectural brainstorming for OSCAP were developed with the assistance of AI tools. However, every line of generated code is tested on real hardware before being committed to this repository to ensure reliability, performance, and safety.
