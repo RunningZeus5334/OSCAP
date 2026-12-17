@@ -67,7 +67,7 @@ public:
 
         std::string full_path = port_name;
         if (full_path.rfind("/dev/", 0) != 0 && full_path[0] != '/') {
-            full_path = "/dev/" + full_path;
+            full_path = "/dev/" + port_name;
         }
 
         int fd = ::open(full_path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -91,10 +91,10 @@ public:
             return false;
         }
 
-        // Raw 8N1 binary mode (prevents 0x0A/0x0D/XON/XOFF corruption in RGB LED data)
+        // Raw 8N1 binary mode; clear HUPCL so closing probe_port doesn't drop DTR/reset MCU
         ::cfmakeraw(&tty);
         tty.c_cflag |= (CLOCAL | CREAD | CS8);
-        tty.c_cflag &= ~(PARENB | PARODD | CSTOPB);
+        tty.c_cflag &= ~(PARENB | PARODD | CSTOPB | HUPCL);
 #ifdef CRTSCTS
         tty.c_cflag &= ~CRTSCTS;
 #endif
@@ -167,7 +167,6 @@ public:
                     continue;
                 }
             }
-            // Device unplugged or fatal I/O error
             return false;
         }
         return true;
@@ -179,13 +178,7 @@ public:
             return 0;
         }
 
-        int avail = 0;
-        if (::ioctl(fd_, FIONREAD, &avail) < 0 || avail <= 0) {
-            return 0;
-        }
-
-        size_t to_read = std::min(static_cast<size_t>(avail), max_len);
-        ssize_t n = ::read(fd_, out_buf, to_read);
+        ssize_t n = ::read(fd_, out_buf, max_len);
         if (n <= 0) {
             return 0;
         }
@@ -224,7 +217,7 @@ public:
             return false;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const uint8_t ping[5] = {0xAA, 0x55, 0xFF, 0x00, 0x00}; // CMD_DISCOVERY
         if (!ser.write_bytes(ping, sizeof(ping))) {
             return false;
@@ -235,7 +228,7 @@ public:
         auto start = std::chrono::steady_clock::now();
         while (std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::steady_clock::now() - start
-               ).count() < 350) {
+               ).count() < 450) {
             size_t n = ser.read_available(tmp, sizeof(tmp));
             if (n > 0) {
                 rx.append(reinterpret_cast<const char*>(tmp), n);

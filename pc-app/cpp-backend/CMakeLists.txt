@@ -24,7 +24,7 @@ else()
     option(OSCAP_ENABLE_WAYLAND "Enable Wayland xdg-desktop-portal + PipeWire capture backend" ON)
 
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(X11_DEPS REQUIRED x11 xext xrandr)
+    pkg_check_modules(X11_DEPS REQUIRED IMPORTED_TARGET x11 xext xrandr)
 
     list(APPEND OSCAP_CORE_SOURCES
         platform/linux/linux_capture.cpp
@@ -34,8 +34,8 @@ else()
     )
 
     if(OSCAP_ENABLE_WAYLAND)
-        pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
-        pkg_check_modules(GIO REQUIRED gio-2.0 gio-unix-2.0)
+        pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+        pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
     endif()
 endif()
 
@@ -65,30 +65,19 @@ if(WIN32)
         target_link_options(oscap_core PRIVATE -static)
     endif()
 else()
-    target_include_directories(oscap_core SYSTEM PRIVATE
-        ${X11_DEPS_INCLUDE_DIRS}
-    )
-    target_link_directories(oscap_core PRIVATE
-        ${X11_DEPS_LIBRARY_DIRS}
-    )
+    # Fail at compile/link time if any symbol is unresolved in liboscap_core.so
+    target_link_options(oscap_core PRIVATE -Wl,--no-undefined)
+
     target_link_libraries(oscap_core PRIVATE
         Threads::Threads
-        ${X11_DEPS_LIBRARIES}
+        PkgConfig::X11_DEPS
     )
 
     if(OSCAP_ENABLE_WAYLAND)
         target_compile_definitions(oscap_core PRIVATE OSCAP_HAVE_PIPEWIRE=1)
-        target_include_directories(oscap_core SYSTEM PRIVATE
-            ${PIPEWIRE_INCLUDE_DIRS}
-            ${GIO_INCLUDE_DIRS}
-        )
-        target_link_directories(oscap_core PRIVATE
-            ${PIPEWIRE_LIBRARY_DIRS}
-            ${GIO_LIBRARY_DIRS}
-        )
         target_link_libraries(oscap_core PRIVATE
-            ${PIPEWIRE_LIBRARIES}
-            ${GIO_LIBRARIES}
+            PkgConfig::PIPEWIRE
+            PkgConfig::GIO
         )
     endif()
 endif()

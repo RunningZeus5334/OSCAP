@@ -7,6 +7,7 @@
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
 #include <pipewire/pipewire.h>
+#include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/param/video/type-info.h>
 #include <spa/pod/builder.h>
@@ -721,6 +722,20 @@ private:
         self->video_info_ = info;
         self->build_sample_tables(static_cast<int>(info.size.width), static_cast<int>(info.size.height));
         self->has_format_ = true;
+
+        // Explicitly request CPU-mappable linear MemFd/MemPtr buffers (avoids tiled GPU DmaBuf on GNOME 46+)
+        uint8_t params_buf[256];
+        spa_pod_builder b{};
+        b.data = params_buf;
+        b.size = sizeof(params_buf);
+
+        spa_pod_frame f;
+        spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
+        spa_pod_builder_prop(&b, SPA_PARAM_BUFFERS_dataType, 0);
+        spa_pod_builder_int(&b, (1 << SPA_DATA_MemFd) | (1 << SPA_DATA_MemPtr));
+        const spa_pod* buf_params[1];
+        buf_params[0] = static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &f));
+        pw_stream_update_params(self->pw_stream_, buf_params, 1);
     }
 
     static inline void decode_pixel_rgb(spa_video_format fmt, const uint8_t* p, uint8_t& r, uint8_t& g, uint8_t& b) {

@@ -1,4 +1,5 @@
 import ctypes
+import glob
 import json
 import os
 import struct
@@ -154,14 +155,23 @@ class CTelemetry(ctypes.Structure):
     ]
 
 
+_LAST_DLL_LOAD_ERROR = ""
+
+
 def _find_and_load_cpp_dll():
-    """Searches standard locations for oscap_core.dll / liboscap_core.so and configures ctypes bindings."""
+    """Searches standard & CMake locations for oscap_core.dll / liboscap_core.so and configures ctypes bindings."""
+    global _LAST_DLL_LOAD_ERROR
+    _LAST_DLL_LOAD_ERROR = ""
+
     base_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(base_dir, ".."))
+
     if sys.platform == "win32":
         lib_names = ["oscap_core.dll"]
     elif sys.platform.startswith("linux"):
-        lib_names = ["liboscap_core.so"]
+        lib_names = ["liboscap_core.so", "oscap_core.so"]
     else:
+        _LAST_DLL_LOAD_ERROR = f"Unsupported platform: {sys.platform}"
         return None
 
     candidates = []
@@ -172,11 +182,30 @@ def _find_and_load_cpp_dll():
                 os.path.join(base_dir, "cpp-backend", "build", name),
                 os.path.join(base_dir, "cpp-backend", "loop", name),
                 os.path.join(base_dir, "cpp-backend", name),
+                os.path.join(base_dir, "build", name),
+                os.path.join(repo_root, "build", name),
             ]
         )
+        # Also catch custom CMake build folders (e.g. build-linux, cmake-build-release)
+        for root_search in (os.path.join(base_dir, "cpp-backend"), base_dir, repo_root):
+            for match in glob.glob(os.path.join(root_search, "*build*", "**", name), recursive=True):
+                if match not in candidates:
+                    candidates.append(match)
 
-    for dll_path in candidates:
+    seen = set()
+    unique_candidates = []
+    for c in candidates:
+        norm = os.path.abspath(c)
+        if norm not in seen:
+            seen.add(norm)
+            unique_candidates.append(norm)
+
+    found_any_file = False
+    load_errors = []
+
+    for dll_path in unique_candidates:
         if os.path.isfile(dll_path):
+            found_any_file = True
             try:
                 dll = ctypes.CDLL(dll_path)
                 dll.oscap_create.restype = ctypes.c_void_p
@@ -231,7 +260,23 @@ def _find_and_load_cpp_dll():
 
                 return dll
             except Exception as e:
-                print(f"[OSCAP Native Library Load Warning] Failed to load {dll_path}: {e}")
+                err_str = f"{dll_path}: {e}"
+                load_errors.append(err_str)
+                print(f"[OSCAP Native Library Load Error] {err_str}", file=sys.stderr)
+
+    if not found_any_file:
+        expected_main = os.path.join(base_dir, lib_names[0])
+        _LAST_DLL_LOAD_ERROR = (
+            f"Native C++ library ({lib_names[0]}) niet gevonden.\n"
+            f"Verwachte locatie: {expected_main}\n"
+            f"Compileer eerst met: bash pc-app/cpp-backend/loop/build_linux.sh"
+            if sys.platform.startswith("linux")
+            else f"Native C++ library ({lib_names[0]}) niet gevonden in {base_dir}."
+        )
+    else:
+        _LAST_DLL_LOAD_ERROR = "Gevonden maar kon niet geladen worden:\n" + "\n".join(load_errors)
+
+    print(f"[OSCAP Warning] Falling back to Python stub:\n{_LAST_DLL_LOAD_ERROR}", file=sys.stderr)
     return None
 
 
@@ -241,6 +286,17 @@ class HardwareTelemetry:
         self.ram_mb = 0.0
         self.frame_time_ms = 0.0
         self.usb_kbps = 0.0
+
+
+def _normalize_port_for_platform(port_val: str) -> str:
+    p = (port_val or "AUTO").strip()
+    if not p:
+        return "AUTO"
+    if sys.platform.startswith("linux") and p.upper().startswith("COM"):
+        return "AUTO"
+    if sys.platform == "win32" and p.startswith("/dev/"):
+        return "AUTO"
+    return p
 
 
 def load_config(path: str = "oscap_config.json") -> dict:
@@ -256,6 +312,7 @@ def load_config(path: str = "oscap_config.json") -> dict:
             for ck, cv in DEFAULT_CONFIG["color_calibration"].items():
                 if ck not in cfg["color_calibration"]:
                     cfg["color_calibration"][ck] = cv
+        cfg["com_port"] = _normalize_port_for_platform(str(cfg.get("com_port", "AUTO")))
         return cfg
     except FileNotFoundError:
         save_config(DEFAULT_CONFIG, path)
@@ -326,6 +383,7 @@ class OscapEngine:
 
         # Attempt to bind native C++ DLL / shared library
         self._dll = _find_and_load_cpp_dll()
+        self.dll_load_error = _LAST_DLL_LOAD_ERROR
         self._cpp_handle = None
         if self._dll is not None:
             self._cpp_handle = self._dll.oscap_create()
@@ -448,7 +506,7 @@ class OscapEngine:
                 )
 
     def connect(self, port: str | None = None) -> bool:
-        target_port = (port or self.config.get("com_port", "AUTO")).strip() or "AUTO"
+        target_port = _normalize_port_for_platform(port or self.config.get("com_port", "AUTO"))
 
         if self._cpp_handle:
             self.push_config()
@@ -538,7 +596,18 @@ class OscapEngine:
             self._dll.oscap_destroy(self._cpp_handle)
             self._cpp_handle = None
 
-    # --- Minimal Python Fallback if DLL is unavailable ---
+    # --- Minimal Python Fallback if C++ library is unavailable ---
+
+    def _py_keepalive_loop(self):
+        while self._py_worker_running:
+            with self._py_lock:
+                ser = self._py_ser
+                if ser and ser.is_open:
+                    try:
+                        ser.write(struct.pack(">BBBH", 0xAA, 0x55, CMD_KEEPALIVE, 0))
+                    except Exception:
+                        pass
+            time.sleep(0.5)
 
     def _py_connect(self, target_port: str) -> bool:
         self._py_disconnect()
@@ -552,6 +621,9 @@ class OscapEngine:
                 ser.write(struct.pack(">BBBH", 0xAA, 0x55, CMD_STATE_SYNC, 1) + b"\x00")
                 with self._py_lock:
                     self._py_ser = ser
+                self._py_worker_running = True
+                self._py_thread = threading.Thread(target=self._py_keepalive_loop, daemon=True)
+                self._py_thread.start()
                 self.config["com_port"] = p
                 self.connected = True
                 if self.on_connection_changed:
@@ -579,12 +651,22 @@ class OscapEngine:
             self.on_connection_changed(False, "")
 
     def _py_start_sync(self) -> bool:
-        self.sync_active = True
-        if self.on_sync_state_changed:
-            self.on_sync_state_changed(True)
-        return True
+        print(
+            "[OSCAP Error] Live screen capture vereist de gecompileerde C++ backend "
+            "(liboscap_core.so op Linux / oscap_core.dll op Windows).",
+            file=sys.stderr,
+        )
+        if self.dll_load_error:
+            print(self.dll_load_error, file=sys.stderr)
+        return False
 
     def _py_stop_sync(self):
         self.sync_active = False
+        with self._py_lock:
+            if self._py_ser and self._py_ser.is_open:
+                try:
+                    self._py_ser.write(struct.pack(">BBBH", 0xAA, 0x55, CMD_STATE_SYNC, 1) + b"\x00")
+                except Exception:
+                    pass
         if self.on_sync_state_changed:
             self.on_sync_state_changed(False)

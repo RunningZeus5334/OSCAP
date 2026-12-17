@@ -1,6 +1,50 @@
 import argparse
 import math
+import os
 import sys
+
+
+def _sanitize_linux_snap_env():
+    """
+    When launched inside Ubuntu's VS Code Snap terminal, Snap injects /snap/... into
+    LD_LIBRARY_PATH / GTK_PATH / GIO_MODULE_DIR, causing ctypes.CDLL('liboscap_core.so')
+    to fail against Snap's older bundled glibc/libstdc++/libglib and drop to Python Fallback.
+    Re-exec once with cleaned system paths before loading Tk or ctypes.
+    """
+    if not sys.platform.startswith("linux") or os.environ.get("OSCAP_SNAP_CLEANED") == "1":
+        return
+
+    snap_polluted = False
+    snap_vars = (
+        "GTK_PATH",
+        "GIO_MODULE_DIR",
+        "GIO_EXTRA_MODULES",
+        "GTK_EXE_PREFIX",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GDK_PIXBUF_MODULEDIR",
+        "LOCPATH",
+    )
+    for var in snap_vars:
+        if "/snap/" in os.environ.get(var, ""):
+            os.environ.pop(var, None)
+            snap_polluted = True
+
+    ld_path = os.environ.get("LD_LIBRARY_PATH", "")
+    if "/snap/" in ld_path:
+        clean_parts = [p for p in ld_path.split(":") if p and "/snap/" not in p]
+        if clean_parts:
+            os.environ["LD_LIBRARY_PATH"] = ":".join(clean_parts)
+        else:
+            os.environ.pop("LD_LIBRARY_PATH", None)
+        snap_polluted = True
+
+    if snap_polluted:
+        os.environ["OSCAP_SNAP_CLEANED"] = "1"
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+_sanitize_linux_snap_env()
+
 import tkinter as tk
 from tkinter import messagebox, ttk
 import numpy as np
@@ -1494,6 +1538,12 @@ class OscapVisualizerApp:
 
     def _auto_connect_startup(self):
         stop_background_daemon()
+        if self.engine._dll is None and self.engine.dll_load_error:
+            messagebox.showwarning(
+                "OSCAP C++ Backend Niet Geladen",
+                "OSCAP draait nu in Python Fallback modus (geen live screen capture).\n\n"
+                f"{self.engine.dll_load_error}",
+            )
         if not self.engine.connect(self.com_var.get()):
             self.engine.connect("AUTO")
 
@@ -1530,15 +1580,23 @@ class OscapVisualizerApp:
             )
 
     def _toggle_engine(self):
+        if self.engine._dll is None:
+            messagebox.showerror(
+                "C++ Capture Backend Vereist",
+                "De native C++ library (liboscap_core.so / oscap_core.dll) is niet geladen.\n\n"
+                f"{self.engine.dll_load_error}",
+            )
+            return
         self._apply_and_save()
         if not self.engine.sync_active:
             if not self.engine.connected:
                 if not self.engine.connect(self.com_var.get()):
-                    messagebox.showerror(
-                        "Connection Failed",
-                        "Could not connect to OSCAP controller. Try Scan.",
-                    )
-                    return
+                    if not self.engine.connect("AUTO"):
+                        messagebox.showerror(
+                            "Connection Failed",
+                            "Could not connect to OSCAP controller. Try Scan.",
+                        )
+                        return
             self.engine.start_sync()
         else:
             self.engine.stop_sync()

@@ -243,7 +243,8 @@ struct OscapEngineHandle {
     std::mutex telem_mutex;
     OscapTelemetry telemetry{};
 
-    // Reusable packet scratch buffer to avoid per-frame heap allocations
+    // Reusable packet scratch buffer protected by send_mutex
+    std::mutex send_mutex;
     std::vector<uint8_t> pkt_scratch;
 
     OscapEngineHandle()
@@ -266,6 +267,7 @@ struct OscapEngineHandle {
 
     bool send_packet(uint8_t cmd_or_bus, const uint8_t* payload, uint16_t len, uint64_t& bytes_accum) {
         if (!serial) return false;
+        std::lock_guard<std::mutex> lock(send_mutex);
         pkt_scratch.resize(5 + static_cast<size_t>(len));
         pkt_scratch[0] = 0xAA;
         pkt_scratch[1] = 0x55;
@@ -449,10 +451,32 @@ struct OscapEngineHandle {
             }
 
             if (capturer->monitor_index() != cfg_copy.monitor_idx) {
-                if (!capturer->initialize(cfg_copy.monitor_idx)) {
+                // Keep sending 500ms heartbeats while capturer->initialize() runs
+                // (e.g. while user approves Ubuntu Wayland's Screen Share dialog)
+                std::atomic<bool> init_done{false};
+                std::thread init_keepalive([this, &init_done]() {
+                    int tick = 0;
+                    uint64_t dummy_bytes = 0;
+                    while (!init_done.load()) {
+                        sleep_ms(100);
+                        if (init_done.load() || !worker_running.load()) break;
+                        if ((++tick % 5) == 0) {
+                            send_packet(kCmdKeepalive, nullptr, 0, dummy_bytes);
+                        }
+                    }
+                });
+
+                bool ok = capturer->initialize(cfg_copy.monitor_idx);
+                init_done.store(true);
+                if (init_keepalive.joinable()) {
+                    init_keepalive.join();
+                }
+
+                if (!ok) {
                     sleep_ms(50);
                     continue;
                 }
+                last_keepalive = Clock::now();
                 has_frame = false;
                 state_dirty.store(true);
                 trim_unused_working_set();
@@ -654,6 +678,15 @@ OSCAP_API int32_t oscap_connect(OscapEngineHandle* engine, const char* port) {
     }
 
     std::string target = (port && port[0] != '\0') ? port : "AUTO";
+#ifdef _WIN32
+    if (target.rfind("/dev/", 0) == 0) {
+        target = "AUTO";
+    }
+#else
+    if (target.rfind("COM", 0) == 0 || target.rfind("com", 0) == 0) {
+        target = "AUTO";
+    }
+#endif
     if (target == "AUTO" || target == "auto") {
         target = auto_discover_platform_serial(baud);
         if (target.empty()) {
