@@ -276,14 +276,3 @@ std::string auto_discover_platform_serial(int baud_rate) {
 }
 
 #endif // !_WIN32
-
-
-std::vector<std::string> list_platform_serial_ports() {
-    return LinuxSerialPort::list_ports();
-}
-
-std::string auto_discover_platform_serial(int baud_rate) {
-    return LinuxSerialPort::auto_discover(baud_rate);
-}
-
-#endif // !_WIN32

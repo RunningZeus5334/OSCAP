@@ -124,6 +124,7 @@ std::unique_ptr<IScreenCapturer> create_platform_capturer() {
 
 #endif // !_WIN32
 
+#if 0 // Remove the accidental duplicate implementation.
 
 class LinuxAutoCapturer final : public IScreenCapturer {
 public:
