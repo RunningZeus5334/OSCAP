@@ -155,15 +155,26 @@ class CTelemetry(ctypes.Structure):
 
 
 def _find_and_load_cpp_dll():
-    """Searches standard locations for oscap_core.dll and configures ctypes bindings."""
-    if sys.platform != "win32":
-        return None
+    """Searches standard locations for oscap_core.dll / liboscap_core.so and configures ctypes bindings."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        os.path.join(base_dir, "oscap_core.dll"),
-        os.path.join(base_dir, "cpp-backend", "loop", "oscap_core.dll"),
-        os.path.join(base_dir, "cpp-backend", "oscap_core.dll"),
-    ]
+    if sys.platform == "win32":
+        lib_names = ["oscap_core.dll"]
+    elif sys.platform.startswith("linux"):
+        lib_names = ["liboscap_core.so"]
+    else:
+        return None
+
+    candidates = []
+    for name in lib_names:
+        candidates.extend(
+            [
+                os.path.join(base_dir, name),
+                os.path.join(base_dir, "cpp-backend", "build", name),
+                os.path.join(base_dir, "cpp-backend", "loop", name),
+                os.path.join(base_dir, "cpp-backend", name),
+            ]
+        )
+
     for dll_path in candidates:
         if os.path.isfile(dll_path):
             try:
@@ -213,9 +224,14 @@ def _find_and_load_cpp_dll():
                     ctypes.c_int32,
                 ]
                 dll.oscap_get_preview.restype = ctypes.c_int32
+
+                if hasattr(dll, "oscap_get_backend_name"):
+                    dll.oscap_get_backend_name.argtypes = [ctypes.c_void_p]
+                    dll.oscap_get_backend_name.restype = ctypes.c_char_p
+
                 return dll
             except Exception as e:
-                print(f"[OSCAP DLL Load Warning] Failed to load {dll_path}: {e}")
+                print(f"[OSCAP Native Library Load Warning] Failed to load {dll_path}: {e}")
     return None
 
 
@@ -308,12 +324,12 @@ class OscapEngine:
         self.on_sync_state_changed = None
         self.on_connection_changed = None
 
-        # Attempt to bind native C++ DLL
+        # Attempt to bind native C++ DLL / shared library
         self._dll = _find_and_load_cpp_dll()
         self._cpp_handle = None
         if self._dll is not None:
             self._cpp_handle = self._dll.oscap_create()
-            self.backend_name = "C++ D3D11 GPU (160×90)"
+            self.backend_name = self._query_backend_name()
             self.push_config()
         else:
             self.backend_name = "Python Fallback"
@@ -325,6 +341,13 @@ class OscapEngine:
         self._py_lock = threading.Lock()
         self._py_prev_colors = {}
         self._last_debug_log = 0.0
+
+    def _query_backend_name(self) -> str:
+        if self._cpp_handle and self._dll and hasattr(self._dll, "oscap_get_backend_name"):
+            raw = self._dll.oscap_get_backend_name(self._cpp_handle)
+            if raw:
+                return raw.decode("utf-8", errors="replace").replace("160x90", "160×90")
+        return "C++ D3D11 GPU (160×90)" if sys.platform == "win32" else "C++ Linux Native (160×90)"
 
     def push_config(self):
         """Pushes current config, calibration, and strip layout into the C++ DLL immediately."""
@@ -379,6 +402,7 @@ class OscapEngine:
         if not self._cpp_handle:
             return
 
+        self.backend_name = self._query_backend_name()
         c_telem = CTelemetry()
         self._dll.oscap_get_telemetry(self._cpp_handle, ctypes.byref(c_telem))
         self.current_fps = c_telem.current_fps
@@ -430,8 +454,8 @@ class OscapEngine:
             self.push_config()
             ok = self._dll.oscap_connect(self._cpp_handle, target_port.encode("utf-8"))
             if ok:
-                out_buf = ctypes.create_string_buffer(32)
-                self._dll.oscap_get_connected_port(self._cpp_handle, out_buf, 32)
+                out_buf = ctypes.create_string_buffer(128)
+                self._dll.oscap_get_connected_port(self._cpp_handle, out_buf, 128)
                 resolved_port = out_buf.value.decode("utf-8") or target_port
                 self.config["com_port"] = resolved_port
                 self.connected = True

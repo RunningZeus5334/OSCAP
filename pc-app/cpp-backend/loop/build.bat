@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 echo Compiling standalone oscap_core.dll ...
 g++ -O3 -std=c++20 -shared -static -I.. -o oscap_core.dll ^
-    ..\oscap_core.cpp ..\dxgi_downscaler.cpp ..\serial_port.cpp ^
+    ..\oscap_core.cpp ..\platform\win\dxgi_downscaler.cpp ..\platform\win\serial_port.cpp ^
     -ld3d11 -ldxgi -ld3dcompiler -lwinmm -lpsapi
 
 if %errorlevel% neq 0 (

@@ -9,7 +9,11 @@
     #define OSCAP_API __declspec(dllimport)
   #endif
 #else
-  #define OSCAP_API
+  #if defined(__GNUC__) || defined(__clang__)
+    #define OSCAP_API __attribute__((visibility("default")))
+  #else
+    #define OSCAP_API
+  #endif
 #endif
 
 #ifdef __cplusplus
@@ -99,6 +103,7 @@ OSCAP_API void oscap_clear_test_override(OscapEngineHandle* engine);
 
 OSCAP_API void oscap_get_telemetry(OscapEngineHandle* engine, OscapTelemetry* out_telemetry);
 OSCAP_API int32_t oscap_get_preview(OscapEngineHandle* engine, int32_t bus_id, uint8_t* out_rgb, int32_t max_leds);
+OSCAP_API const char* oscap_get_backend_name(OscapEngineHandle* engine);
 
 #ifdef __cplusplus
 }

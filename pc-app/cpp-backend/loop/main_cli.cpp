@@ -1,11 +1,23 @@
 #include "oscap_core.h"
-#include <windows.h>
+
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#else
+  #include <csignal>
+#endif
+
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 static std::atomic<bool> g_keep_running{true};
 
+#ifdef _WIN32
 BOOL WINAPI ConsoleHandler(DWORD signal) {
     if (signal == CTRL_C_EVENT || signal == CTRL_CLOSE_EVENT) {
         g_keep_running.store(false);
@@ -13,17 +25,28 @@ BOOL WINAPI ConsoleHandler(DWORD signal) {
     }
     return FALSE;
 }
+#else
+void SignalHandler(int) {
+    g_keep_running.store(false);
+}
+#endif
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
     SetConsoleCtrlHandler(ConsoleHandler, TRUE);
+#else
+    std::signal(SIGINT, SignalHandler);
+    std::signal(SIGTERM, SignalHandler);
+#endif
 
     const char* port = (argc >= 2) ? argv[1] : "AUTO";
     int target_fps = (argc >= 3) ? std::atoi(argv[2]) : 165;
 
-    std::printf("=== OSCAP Native C++ Engine (GPU D3D11 Downscale 160x90) ===\n");
-    std::printf("Searching for controller (%s) @ %d FPS...\n", port, target_fps);
-
     OscapEngineHandle* engine = oscap_create();
+    const char* backend = oscap_get_backend_name(engine);
+
+    std::printf("=== OSCAP Native C++ Engine [%s] ===\n", backend ? backend : "160x90");
+    std::printf("Searching for controller (%s) @ %d FPS...\n", port, target_fps);
 
     OscapEngineConfig cfg{};
     cfg.baud_rate = 921600;
@@ -45,23 +68,28 @@ int main(int argc, char** argv) {
     oscap_set_strips(engine, strips, 3);
 
     if (!oscap_connect(engine, port)) {
+#ifdef _WIN32
         std::printf("[ERROR] No OSCAP controller found. Check USB cable or pass COM port (e.g. oscap_cli.exe COM5).\n");
+#else
+        std::printf("[ERROR] No OSCAP controller found. Check USB cable, dialout permissions, or pass port (e.g. ./oscap_cli /dev/ttyACM0).\n");
+#endif
         oscap_destroy(engine);
         return 1;
     }
 
-    char connected_port[32]{};
+    char connected_port[128]{};
     oscap_get_connected_port(engine, connected_port, sizeof(connected_port));
     std::printf("[CONNECTED] %s — Starting live sync (Press Ctrl+C to stop)\n\n", connected_port);
 
     oscap_start_sync(engine);
 
     while (g_keep_running.load()) {
-        Sleep(1000);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
         OscapTelemetry t{};
         oscap_get_telemetry(engine, &t);
         std::printf(
-            "[C++ TELEMETRY] FPS: %5.1f / %d | CPU: %5.2f%% | RAM: %5.1f MB | Frame: %5.2f ms | USB: %6.1f KB/s\n",
+            "[%s] FPS: %5.1f / %d | CPU: %5.2f%% | RAM: %5.1f MB | Frame: %5.2f ms | USB: %6.1f KB/s\n",
+            oscap_get_backend_name(engine),
             t.current_fps, target_fps, t.cpu_percent, t.ram_mb, t.frame_time_ms, t.usb_kbps
         );
     }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/capture_interface.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
   #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,7 +12,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <stdint.h>
+#include <cstdint>
 #include <vector>
 
 // Minimal RAII ComPtr so code compiles cleanly on both MinGW-w64 and MSVC
@@ -39,27 +41,19 @@ private:
     T* ptr_;
 };
 
-enum class CaptureStatus {
-    NewFrame,
-    NoNewFrame,
-    Error
-};
-
-class DxgiGpuDownscaler {
+class DxgiGpuDownscaler final : public IScreenCapturer {
 public:
-    static constexpr int kOutWidth = 160;
-    static constexpr int kOutHeight = 90;
-
     DxgiGpuDownscaler();
-    ~DxgiGpuDownscaler();
+    ~DxgiGpuDownscaler() override;
 
-    bool initialize(int monitor_idx);
-    void shutdown();
+    bool initialize(int monitor_idx) override;
+    void shutdown() override;
 
-    // Captures screen and downscales on GPU to 160x90 RGB float/uint8 buffer
-    CaptureStatus grab_downscaled_frame(std::vector<uint8_t>& out_rgb, int timeout_ms = 2);
+    // Captures screen and downscales on GPU to 160x90 RGB uint8 buffer
+    CaptureStatus grab_downscaled_frame(std::vector<uint8_t>& out_rgb, int timeout_ms = 2) override;
 
-    int monitor_index() const { return monitor_idx_; }
+    int monitor_index() const override { return monitor_idx_; }
+    const char* backend_name() const override { return "C++ D3D11 GPU (160x90)"; }
 
 private:
     bool create_d3d_resources();

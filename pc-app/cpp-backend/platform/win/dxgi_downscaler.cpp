@@ -1,6 +1,7 @@
-#include "dxgi_downscaler.h"
+#include "platform/win/dxgi_downscaler.h"
 #include <d3dcompiler.h>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -215,6 +216,11 @@ bool DxgiGpuDownscaler::init_duplication(int monitor_idx) {
     }
 
     HRESULT hr = output1->DuplicateOutput(device_.get(), duplication_.put());
+    if (hr == E_ACCESSDENIED || hr == DXGI_ERROR_ACCESS_DENIED) {
+        // Secure desktop (UAC / lock screen) or DRM surface transition: backoff cleanly
+        Sleep(50);
+        return false;
+    }
     return SUCCEEDED(hr);
 }
 
@@ -232,7 +238,8 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
         return CaptureStatus::NoNewFrame;
     }
-    if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+    if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_ACCESS_DENIED ||
+        hr == E_ACCESSDENIED || hr == DXGI_ERROR_INVALID_CALL) {
         duplication_.reset();
         return CaptureStatus::Error;
     }
@@ -313,4 +320,8 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
 
     context_->Unmap(staging_tex_.get(), 0);
     return CaptureStatus::NewFrame;
+}
+
+std::unique_ptr<IScreenCapturer> create_platform_capturer() {
+    return std::make_unique<DxgiGpuDownscaler>();
 }

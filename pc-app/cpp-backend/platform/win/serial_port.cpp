@@ -1,6 +1,7 @@
-#include "serial_port.h"
+#include "platform/win/serial_port.h"
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
 WinSerialPort::WinSerialPort() = default;
 
@@ -179,4 +180,16 @@ std::string WinSerialPort::auto_discover(int baud_rate) {
         }
     }
     return {};
+}
+
+std::unique_ptr<ISerialPort> create_platform_serial() {
+    return std::make_unique<WinSerialPort>();
+}
+
+std::vector<std::string> list_platform_serial_ports() {
+    return WinSerialPort::list_com_ports();
+}
+
+std::string auto_discover_platform_serial(int baud_rate) {
+    return WinSerialPort::auto_discover(baud_rate);
 }

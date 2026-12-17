@@ -1,15 +1,33 @@
 #define OSCAP_BUILD_DLL
 #include "oscap_core.h"
-#include "dxgi_downscaler.h"
-#include "serial_port.h"
+#include "platform/capture_interface.h"
+#include "platform/serial_interface.h"
 
-#include <mmsystem.h>
-#include <psapi.h>
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+  #include <mmsystem.h>
+  #include <psapi.h>
+#else
+  #include <ctime>
+  #include <fstream>
+  #include <unistd.h>
+  #ifdef __GLIBC__
+    #include <malloc.h>
+  #endif
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -38,6 +56,24 @@ struct TestOverrideState {
 
 inline float clampf(float v, float lo, float hi) {
     return std::max(lo, std::min(hi, v));
+}
+
+inline void sleep_ms(int ms) {
+    if (ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+}
+
+inline void cpu_relax() {
+#if defined(_WIN32)
+    YieldProcessor();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield" ::: "memory");
+#else
+    std::this_thread::yield();
+#endif
 }
 
 void map_color_order(int order, uint8_t r, uint8_t g, uint8_t b, uint8_t out[3]) {
@@ -136,6 +172,7 @@ RgbFloat process_pixel(RgbFloat in, float sat_factor, float brightness, const Os
 }
 
 double get_process_cpu_seconds() {
+#ifdef _WIN32
     FILETIME creation{}, exit_t{}, kernel{}, user{};
     if (GetProcessTimes(GetCurrentProcess(), &creation, &exit_t, &kernel, &user)) {
         uint64_t k = (static_cast<uint64_t>(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime;
@@ -143,19 +180,43 @@ double get_process_cpu_seconds() {
         return static_cast<double>(k + u) * 1e-7;
     }
     return 0.0;
+#else
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0) {
+        return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+    }
+    return 0.0;
+#endif
 }
 
 double get_process_ram_mb() {
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS pmc{};
     pmc.cb = sizeof(pmc);
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, pmc.cb)) {
         return static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
     }
     return 0.0;
+#else
+    std::ifstream statm("/proc/self/statm");
+    unsigned long total_pages = 0;
+    unsigned long rss_pages = 0;
+    if (statm >> total_pages >> rss_pages) {
+        long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size > 0) {
+            return (static_cast<double>(rss_pages) * static_cast<double>(page_size)) / (1024.0 * 1024.0);
+        }
+    }
+    return 0.0;
+#endif
 }
 
 void trim_unused_working_set() {
+#ifdef _WIN32
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#elif defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 }
 
 } // namespace
@@ -169,7 +230,9 @@ struct OscapEngineHandle {
     std::mutex override_mutex;
     TestOverrideState test_override{};
 
-    WinSerialPort serial;
+    std::unique_ptr<ISerialPort> serial;
+    std::unique_ptr<IScreenCapturer> capturer;
+
     std::atomic<bool> worker_running{false};
     std::atomic<bool> sync_active{false};
     std::thread worker_thread;
@@ -183,7 +246,9 @@ struct OscapEngineHandle {
     // Reusable packet scratch buffer to avoid per-frame heap allocations
     std::vector<uint8_t> pkt_scratch;
 
-    OscapEngineHandle() {
+    OscapEngineHandle()
+        : serial(create_platform_serial()),
+          capturer(create_platform_capturer()) {
         config.baud_rate = 921600;
         config.target_fps = 165;
         config.monitor_idx = 0;
@@ -200,6 +265,7 @@ struct OscapEngineHandle {
     }
 
     bool send_packet(uint8_t cmd_or_bus, const uint8_t* payload, uint16_t len, uint64_t& bytes_accum) {
+        if (!serial) return false;
         pkt_scratch.resize(5 + static_cast<size_t>(len));
         pkt_scratch[0] = 0xAA;
         pkt_scratch[1] = 0x55;
@@ -209,7 +275,7 @@ struct OscapEngineHandle {
         if (len > 0 && payload != nullptr) {
             std::memcpy(pkt_scratch.data() + 5, payload, len);
         }
-        if (serial.write_bytes(pkt_scratch.data(), pkt_scratch.size())) {
+        if (serial->write_bytes(pkt_scratch.data(), pkt_scratch.size())) {
             bytes_accum += pkt_scratch.size();
             return true;
         }
@@ -217,8 +283,9 @@ struct OscapEngineHandle {
     }
 
     void poll_buttons(std::vector<uint8_t>& rx_buf, uint64_t& bytes_accum) {
+        if (!serial) return;
         uint8_t tmp[128];
-        size_t n = serial.read_available(tmp, sizeof(tmp));
+        size_t n = serial->read_available(tmp, sizeof(tmp));
         if (n > 0) {
             rx_buf.insert(rx_buf.end(), tmp, tmp + n);
         }
@@ -250,9 +317,10 @@ struct OscapEngineHandle {
     }
 
     void worker_loop() {
+#ifdef _WIN32
         timeBeginPeriod(1);
+#endif
 
-        DxgiGpuDownscaler capturer;
         std::vector<uint8_t> frame_rgb;
         bool has_frame = false;
 
@@ -263,9 +331,7 @@ struct OscapEngineHandle {
         std::vector<uint8_t> preview_scratch;
         std::vector<uint8_t> wire_scratch;
 
-        SYSTEM_INFO sys_info{};
-        GetSystemInfo(&sys_info);
-        double cpu_cores = std::max(1.0, static_cast<double>(sys_info.dwNumberOfProcessors));
+        double cpu_cores = std::max(1.0, static_cast<double>(std::thread::hardware_concurrency()));
 
         using Clock = std::chrono::steady_clock;
         auto last_tick = Clock::now();
@@ -300,7 +366,7 @@ struct OscapEngineHandle {
                 telemetry.usb_kbps = kbps;
                 telemetry.current_fps = sync_active.load() ? smoothed_fps : 0.0;
                 telemetry.frame_time_ms = sync_active.load() ? smoothed_frame_ms : 0.0;
-                telemetry.connected = serial.is_open() ? 1 : 0;
+                telemetry.connected = (serial && serial->is_open()) ? 1 : 0;
                 telemetry.sync_active = sync_active.load() ? 1 : 0;
             }
 
@@ -347,15 +413,15 @@ struct OscapEngineHandle {
 
                 send_packet(static_cast<uint8_t>(ov_copy.bus_id), wire_scratch.data(), static_cast<uint16_t>(wire_scratch.size()), bytes_accum);
                 last_keepalive = loop_start;
-                Sleep(25);
+                sleep_ms(25);
                 continue;
             }
 
             if (!sync_active.load()) {
                 smoothed_fps = 0.0;
                 smoothed_frame_ms = 0.0;
-                if (capturer.monitor_index() >= 0) {
-                    capturer.shutdown();
+                if (capturer && capturer->monitor_index() >= 0) {
+                    capturer->shutdown();
                     has_frame = false;
                     trim_unused_working_set();
                 }
@@ -363,7 +429,7 @@ struct OscapEngineHandle {
                     send_packet(kCmdKeepalive, nullptr, 0, bytes_accum);
                     last_keepalive = loop_start;
                 }
-                Sleep(20);
+                sleep_ms(20);
                 continue;
             }
 
@@ -377,24 +443,28 @@ struct OscapEngineHandle {
 
             int target_fps = std::max(1, std::min(360, cfg_copy.target_fps));
 
-            if (capturer.monitor_index() != cfg_copy.monitor_idx) {
-                if (!capturer.initialize(cfg_copy.monitor_idx)) {
-                    Sleep(50);
+            if (!capturer) {
+                sleep_ms(50);
+                continue;
+            }
+
+            if (capturer->monitor_index() != cfg_copy.monitor_idx) {
+                if (!capturer->initialize(cfg_copy.monitor_idx)) {
+                    sleep_ms(50);
                     continue;
                 }
                 has_frame = false;
                 state_dirty.store(true);
-                // Release temporary D3DCompile / shader setup pages immediately
                 trim_unused_working_set();
             }
 
             auto work_start = Clock::now();
-            CaptureStatus status = capturer.grab_downscaled_frame(frame_rgb, 0);
+            CaptureStatus status = capturer->grab_downscaled_frame(frame_rgb, 0);
             if (status == CaptureStatus::NewFrame) {
                 has_frame = true;
             } else if (status == CaptureStatus::Error) {
-                capturer.shutdown();
-                Sleep(10);
+                capturer->shutdown();
+                sleep_ms(20);
                 continue;
             }
 
@@ -403,13 +473,13 @@ struct OscapEngineHandle {
                     send_packet(kCmdKeepalive, nullptr, 0, bytes_accum);
                     last_keepalive = loop_start;
                 }
-                Sleep(2);
+                sleep_ms(2);
                 continue;
             }
 
             if (status == CaptureStatus::NewFrame || state_dirty.exchange(false)) {
-                constexpr int W = DxgiGpuDownscaler::kOutWidth;
-                constexpr int H = DxgiGpuDownscaler::kOutHeight;
+                constexpr int W = IScreenCapturer::kOutWidth;
+                constexpr int H = IScreenCapturer::kOutHeight;
 
                 cached_bus_buffers.clear();
                 cached_bus_orders.clear();
@@ -513,10 +583,10 @@ struct OscapEngineHandle {
             double elapsed = std::chrono::duration<double>(Clock::now() - loop_start).count();
             double remaining = target_interval - elapsed;
             if (remaining > 0.0015) {
-                Sleep(static_cast<DWORD>((remaining - 0.001) * 1000.0));
+                std::this_thread::sleep_for(std::chrono::duration<double>(remaining - 0.001));
             }
             while (std::chrono::duration<double>(Clock::now() - loop_start).count() < target_interval) {
-                YieldProcessor();
+                cpu_relax();
             }
 
             double iter_dt = std::chrono::duration<double>(Clock::now() - loop_start).count();
@@ -526,8 +596,12 @@ struct OscapEngineHandle {
             }
         }
 
-        capturer.shutdown();
+        if (capturer) {
+            capturer->shutdown();
+        }
+#ifdef _WIN32
         timeEndPeriod(1);
+#endif
     }
 
     void disconnect() {
@@ -536,11 +610,11 @@ struct OscapEngineHandle {
         if (worker_thread.joinable()) {
             worker_thread.join();
         }
-        if (serial.is_open()) {
+        if (serial && serial->is_open()) {
             uint64_t dummy = 0;
             uint8_t off = 0x00;
             send_packet(kCmdStateSync, &off, 1, dummy);
-            serial.close();
+            serial->close();
         }
     }
 };
@@ -570,7 +644,7 @@ OSCAP_API void oscap_set_strips(OscapEngineHandle* engine, const OscapStripConfi
 }
 
 OSCAP_API int32_t oscap_connect(OscapEngineHandle* engine, const char* port) {
-    if (!engine) return 0;
+    if (!engine || !engine->serial) return 0;
     engine->disconnect();
 
     int baud = 921600;
@@ -581,17 +655,17 @@ OSCAP_API int32_t oscap_connect(OscapEngineHandle* engine, const char* port) {
 
     std::string target = (port && port[0] != '\0') ? port : "AUTO";
     if (target == "AUTO" || target == "auto") {
-        target = WinSerialPort::auto_discover(baud);
+        target = auto_discover_platform_serial(baud);
         if (target.empty()) {
             return 0;
         }
     }
 
-    if (!engine->serial.open(target, baud)) {
+    if (!engine->serial->open(target, baud)) {
         return 0;
     }
 
-    Sleep(150);
+    sleep_ms(150);
     uint64_t dummy = 0;
     uint8_t ready_state = 0x00;
     engine->send_packet(kCmdDiscovery, nullptr, 0, dummy);
@@ -608,8 +682,8 @@ OSCAP_API void oscap_disconnect(OscapEngineHandle* engine) {
 }
 
 OSCAP_API int32_t oscap_get_connected_port(OscapEngineHandle* engine, char* out_buf, int32_t max_len) {
-    if (!engine || !out_buf || max_len <= 0) return 0;
-    std::string p = engine->serial.port_name();
+    if (!engine || !engine->serial || !out_buf || max_len <= 0) return 0;
+    std::string p = engine->serial->port_name();
     if (p.empty()) {
         out_buf[0] = '\0';
         return 0;
@@ -620,7 +694,7 @@ OSCAP_API int32_t oscap_get_connected_port(OscapEngineHandle* engine, char* out_
 }
 
 OSCAP_API int32_t oscap_start_sync(OscapEngineHandle* engine) {
-    if (!engine || !engine->serial.is_open()) return 0;
+    if (!engine || !engine->serial || !engine->serial->is_open()) return 0;
     uint64_t dummy = 0;
     uint8_t active_state = 0x01;
     engine->send_packet(kCmdStateSync, &active_state, 1, dummy);
@@ -632,7 +706,7 @@ OSCAP_API int32_t oscap_start_sync(OscapEngineHandle* engine) {
 OSCAP_API void oscap_stop_sync(OscapEngineHandle* engine) {
     if (!engine) return;
     engine->sync_active.store(false);
-    if (engine->serial.is_open()) {
+    if (engine->serial && engine->serial->is_open()) {
         uint64_t dummy = 0;
         uint8_t ready_state = 0x00;
         engine->send_packet(kCmdStateSync, &ready_state, 1, dummy);
@@ -675,7 +749,7 @@ OSCAP_API void oscap_clear_test_override(OscapEngineHandle* engine) {
         engine->test_override.active = false;
         engine->test_override.colors.clear();
     }
-    if (!engine->sync_active.load() && engine->serial.is_open()) {
+    if (!engine->sync_active.load() && engine->serial && engine->serial->is_open()) {
         uint64_t dummy = 0;
         uint8_t ready_state = 0x00;
         engine->send_packet(kCmdStateSync, &ready_state, 1, dummy);
@@ -697,6 +771,11 @@ OSCAP_API int32_t oscap_get_preview(OscapEngineHandle* engine, int32_t bus_id, u
     int32_t to_copy = std::min(avail_leds, max_leds);
     std::memcpy(out_rgb, it->second.data(), static_cast<size_t>(to_copy) * 3);
     return to_copy;
+}
+
+OSCAP_API const char* oscap_get_backend_name(OscapEngineHandle* engine) {
+    if (!engine || !engine->capturer) return "C++ Native Core";
+    return engine->capturer->backend_name();
 }
 
 } // extern "C"

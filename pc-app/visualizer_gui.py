@@ -1,5 +1,6 @@
 import argparse
 import math
+import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 import numpy as np
@@ -619,7 +620,7 @@ class OscapVisualizerApp:
         ).pack(side=tk.LEFT)
 
         is_cpp = "C++" in self.engine.backend_name
-        engine_pill = tk.Label(
+        self.engine_pill = tk.Label(
             brand_frame,
             text=f"  ⚡ {self.engine.backend_name}  ",
             fg=ACCENT_GREEN if is_cpp else ACCENT_AMBER,
@@ -627,7 +628,7 @@ class OscapVisualizerApp:
             font=("Consolas", 8, "bold"),
             pady=3,
         )
-        engine_pill.pack(side=tk.LEFT, padx=(12, 0))
+        self.engine_pill.pack(side=tk.LEFT, padx=(12, 0))
 
         # Right Header Controls: Connection + Port + Start/Stop
         ctrl_bar = tk.Frame(topbar, bg=BG_CARD)
@@ -1498,6 +1499,14 @@ class OscapVisualizerApp:
 
     def _switch_to_background_service(self):
         self._apply_and_save()
+        if sys.platform != "win32":
+            messagebox.showinfo(
+                "OSCAP Background Mode (Linux)",
+                "De Windows System-Tray service (oscap_daemon.exe) is alleen voor Windows.\n\n"
+                "Op Linux kun je de standalone C++ CLI runner headless draaien via:\n"
+                "./cpp-backend/build/oscap_cli AUTO 165",
+            )
+            return
         self.engine.destroy()
         if start_background_daemon():
             self.root.destroy()
@@ -1609,6 +1618,12 @@ class OscapVisualizerApp:
 
     def _update_preview_loop(self):
         self.engine.poll_state()
+        pill_txt = f"  ⚡ {self.engine.backend_name}  "
+        if self.engine_pill.cget("text") != pill_txt:
+            self.engine_pill.config(
+                text=pill_txt,
+                fg=ACCENT_GREEN if "C++" in self.engine.backend_name else ACCENT_AMBER,
+            )
 
         target = self.config.get("target_fps", 165)
         if self.engine.sync_active:
