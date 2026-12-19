@@ -661,9 +661,13 @@ OSCAP_API void oscap_set_config(OscapEngineHandle* engine, const OscapEngineConf
 }
 
 OSCAP_API void oscap_set_strips(OscapEngineHandle* engine, const OscapStripConfig* strips, int32_t count) {
-    if (!engine || !strips || count < 0) return;
+    if (!engine || count < 0 || (count > 0 && !strips)) return;
     std::lock_guard<std::mutex> lock(engine->cfg_mutex);
-    engine->strips.assign(strips, strips + count);
+    if (count == 0) {
+        engine->strips.clear();
+    } else {
+        engine->strips.assign(strips, strips + count);
+    }
     engine->state_dirty.store(true);
 }
 
@@ -809,6 +813,23 @@ OSCAP_API int32_t oscap_get_preview(OscapEngineHandle* engine, int32_t bus_id, u
 OSCAP_API const char* oscap_get_backend_name(OscapEngineHandle* engine) {
     if (!engine || !engine->capturer) return "C++ Native Core";
     return engine->capturer->backend_name();
+}
+
+OSCAP_API int32_t oscap_get_monitors(OscapMonitorInfo* out_monitors, int32_t max_count) {
+    auto list = enumerate_platform_monitors();
+    if (!out_monitors || max_count <= 0) {
+        return static_cast<int32_t>(list.size());
+    }
+    int32_t n = std::min(static_cast<int32_t>(list.size()), max_count);
+    for (int32_t i = 0; i < n; ++i) {
+        out_monitors[i].index = list[i].index;
+        out_monitors[i].width = list[i].width;
+        out_monitors[i].height = list[i].height;
+        out_monitors[i].is_primary = list[i].is_primary ? 1 : 0;
+        std::strncpy(out_monitors[i].name, list[i].name.c_str(), sizeof(out_monitors[i].name) - 1);
+        out_monitors[i].name[sizeof(out_monitors[i].name) - 1] = '\0';
+    }
+    return static_cast<int32_t>(list.size());
 }
 
 } // extern "C"

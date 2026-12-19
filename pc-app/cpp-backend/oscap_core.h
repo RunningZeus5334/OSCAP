@@ -75,6 +75,14 @@ typedef struct {
     int32_t sync_active;
 } OscapTelemetry;
 
+typedef struct {
+    int32_t index;
+    int32_t width;
+    int32_t height;
+    int32_t is_primary;
+    char name[64];
+} OscapMonitorInfo;
+
 typedef struct OscapEngineHandle OscapEngineHandle;
 
 OSCAP_API OscapEngineHandle* oscap_create(void);
@@ -104,6 +112,7 @@ OSCAP_API void oscap_clear_test_override(OscapEngineHandle* engine);
 OSCAP_API void oscap_get_telemetry(OscapEngineHandle* engine, OscapTelemetry* out_telemetry);
 OSCAP_API int32_t oscap_get_preview(OscapEngineHandle* engine, int32_t bus_id, uint8_t* out_rgb, int32_t max_leds);
 OSCAP_API const char* oscap_get_backend_name(OscapEngineHandle* engine);
+OSCAP_API int32_t oscap_get_monitors(OscapMonitorInfo* out_monitors, int32_t max_count);
 
 #ifdef __cplusplus
 }

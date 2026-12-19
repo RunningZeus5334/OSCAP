@@ -1,7 +1,10 @@
 #include "platform/win/dxgi_downscaler.h"
 #include <d3dcompiler.h>
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -44,6 +47,71 @@ struct alignas(16) ShaderParams {
     float pad1;
 };
 
+struct DxgiMatchedOutput {
+    ComPtr<IDXGIAdapter1> adapter;
+    ComPtr<IDXGIOutput> output;
+};
+
+bool find_global_dxgi_output(int requested_idx, DxgiMatchedOutput& out_match) {
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void()))) {
+        return false;
+    }
+
+    DxgiMatchedOutput first_valid;
+    bool have_first = false;
+    int global_idx = 0;
+
+    for (UINT a = 0;; ++a) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(a, adapter.put()) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 adesc{};
+        adapter->GetDesc1(&adesc);
+        if (adesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+            continue;
+        }
+
+        for (UINT o = 0;; ++o) {
+            ComPtr<IDXGIOutput> output;
+            if (adapter->EnumOutputs(o, output.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_OUTPUT_DESC odesc{};
+            if (FAILED(output->GetDesc(&odesc)) || !odesc.AttachedToDesktop) {
+                continue;
+            }
+
+            if (!have_first) {
+                // Re-query fresh ComPtr references for fallback 0
+                factory->EnumAdapters1(a, first_valid.adapter.put());
+                adapter->EnumOutputs(o, first_valid.output.put());
+                have_first = true;
+            }
+
+            if (global_idx == requested_idx) {
+                factory->EnumAdapters1(a, out_match.adapter.put());
+                adapter->EnumOutputs(o, out_match.output.put());
+                return true;
+            }
+            ++global_idx;
+        }
+    }
+
+    if (have_first) {
+        out_match.adapter.reset();
+        out_match.output.reset();
+        // Transfer fallback primary/first output
+        if (first_valid.adapter && first_valid.output) {
+            first_valid.adapter->QueryInterface(__uuidof(IDXGIAdapter1), out_match.adapter.put_void());
+            first_valid.output->QueryInterface(__uuidof(IDXGIOutput), out_match.output.put_void());
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 DxgiGpuDownscaler::DxgiGpuDownscaler() = default;
@@ -69,15 +137,21 @@ void DxgiGpuDownscaler::shutdown() {
 bool DxgiGpuDownscaler::initialize(int monitor_idx) {
     shutdown();
 
+    DxgiMatchedOutput matched;
+    bool found_specific = find_global_dxgi_output(monitor_idx, matched);
+
     D3D_FEATURE_LEVEL feature_levels[] = {
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0
     };
     D3D_FEATURE_LEVEL achieved{};
 
+    IDXGIAdapter* target_adapter = found_specific ? matched.adapter.get() : nullptr;
+    D3D_DRIVER_TYPE driver_type = target_adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+
     HRESULT hr = D3D11CreateDevice(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
+        target_adapter,
+        driver_type,
         nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         feature_levels,
@@ -192,19 +266,20 @@ bool DxgiGpuDownscaler::create_d3d_resources() {
 bool DxgiGpuDownscaler::init_duplication(int monitor_idx) {
     duplication_.reset();
 
-    ComPtr<IDXGIDevice> dxgi_device;
-    if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), dxgi_device.put_void()))) {
-        return false;
-    }
-
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgi_device->GetAdapter(adapter.put()))) {
-        return false;
-    }
-
+    DxgiMatchedOutput matched;
     ComPtr<IDXGIOutput> output;
-    if (FAILED(adapter->EnumOutputs(static_cast<UINT>(monitor_idx), output.put()))) {
-        // Fallback to primary output 0 if requested index is unavailable
+
+    if (find_global_dxgi_output(monitor_idx, matched) && matched.output) {
+        matched.output->QueryInterface(__uuidof(IDXGIOutput), output.put_void());
+    } else {
+        ComPtr<IDXGIDevice> dxgi_device;
+        if (FAILED(device_->QueryInterface(__uuidof(IDXGIDevice), dxgi_device.put_void()))) {
+            return false;
+        }
+        ComPtr<IDXGIAdapter> adapter;
+        if (FAILED(dxgi_device->GetAdapter(adapter.put()))) {
+            return false;
+        }
         if (FAILED(adapter->EnumOutputs(0, output.put()))) {
             return false;
         }
@@ -217,7 +292,6 @@ bool DxgiGpuDownscaler::init_duplication(int monitor_idx) {
 
     HRESULT hr = output1->DuplicateOutput(device_.get(), duplication_.put());
     if (hr == E_ACCESSDENIED || hr == DXGI_ERROR_ACCESS_DENIED) {
-        // Secure desktop (UAC / lock screen) or DRM surface transition: backoff cleanly
         Sleep(50);
         return false;
     }
@@ -247,7 +321,6 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
         return CaptureStatus::Error;
     }
 
-    // Ensure ReleaseFrame is always called
     struct FrameReleaser {
         IDXGIOutputDuplication* dup;
         ~FrameReleaser() { if (dup) dup->ReleaseFrame(); }
@@ -267,7 +340,6 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
         return CaptureStatus::Error;
     }
 
-    // Downscale on GPU to 160x90
     D3D11_VIEWPORT vp{};
     vp.Width = static_cast<float>(kOutWidth);
     vp.Height = static_cast<float>(kOutHeight);
@@ -291,11 +363,9 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
 
     context_->Draw(3, 0);
 
-    // Unbind SRV before next frame
     ID3D11ShaderResourceView* null_srv = nullptr;
     context_->PSSetShaderResources(0, 1, &null_srv);
 
-    // Copy 160x90 texture to CPU staging memory
     context_->CopyResource(staging_tex_.get(), rt_tex_.get());
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -310,7 +380,6 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
     for (int y = 0; y < kOutHeight; ++y) {
         const uint8_t* row = src_base + static_cast<size_t>(y) * mapped.RowPitch;
         for (int x = 0; x < kOutWidth; ++x) {
-            // BGRA -> RGB
             dst[0] = row[x * 4 + 2];
             dst[1] = row[x * 4 + 1];
             dst[2] = row[x * 4 + 0];
@@ -324,4 +393,74 @@ CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out
 
 std::unique_ptr<IScreenCapturer> create_platform_capturer() {
     return std::make_unique<DxgiGpuDownscaler>();
+}
+
+std::vector<PlatformMonitorInfo> enumerate_platform_monitors() {
+    std::vector<PlatformMonitorInfo> result;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void()))) {
+        return result;
+    }
+
+    int global_idx = 0;
+    for (UINT a = 0;; ++a) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(a, adapter.put()) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 adesc{};
+        adapter->GetDesc1(&adesc);
+        if (adesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+            continue;
+        }
+
+        for (UINT o = 0;; ++o) {
+            ComPtr<IDXGIOutput> output;
+            if (adapter->EnumOutputs(o, output.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_OUTPUT_DESC odesc{};
+            if (FAILED(output->GetDesc(&odesc)) || !odesc.AttachedToDesktop) {
+                continue;
+            }
+
+            PlatformMonitorInfo info{};
+            info.index = global_idx;
+            info.width = static_cast<int>(odesc.DesktopCoordinates.right - odesc.DesktopCoordinates.left);
+            info.height = static_cast<int>(odesc.DesktopCoordinates.bottom - odesc.DesktopCoordinates.top);
+
+            MONITORINFOEXA mi{};
+            mi.cbSize = sizeof(mi);
+            if (odesc.Monitor && GetMonitorInfoA(odesc.Monitor, &mi)) {
+                info.is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+
+                // Query true physical unscaled pixel resolution (ignores DPI scaling without shrinking GUI)
+                DEVMODEA dm{};
+                dm.dmSize = sizeof(dm);
+                if (EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+                    if (dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) {
+                        info.width = static_cast<int>(dm.dmPelsWidth);
+                        info.height = static_cast<int>(dm.dmPelsHeight);
+                    }
+                }
+
+                // Friendly monitor name if available via EnumDisplayDevicesA
+                DISPLAY_DEVICEA dd{};
+                dd.cb = sizeof(dd);
+                if (EnumDisplayDevicesA(mi.szDevice, 0, &dd, 0) && dd.DeviceString[0] != '\0') {
+                    info.name = dd.DeviceString;
+                } else {
+                    const char* slash = std::strrchr(mi.szDevice, '\\');
+                    info.name = slash ? (slash + 1) : mi.szDevice;
+                }
+            } else {
+                info.is_primary = (global_idx == 0);
+                info.name = "Display " + std::to_string(global_idx + 1);
+            }
+
+            result.push_back(info);
+            ++global_idx;
+        }
+    }
+    return result;
 }

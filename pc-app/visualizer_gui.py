@@ -2,6 +2,7 @@ import argparse
 import math
 import os
 import sys
+import threading
 
 
 def _sanitize_linux_snap_env():
@@ -78,6 +79,245 @@ TEXT_PRIMARY = "#F8FAFC"
 TEXT_SECONDARY = "#94A3B8"
 TEXT_MUTED = "#64748B"
 
+MAX_LEDS_PER_BUS = 300
+
+
+# --- Bilingual Localization Dictionary (English & Nederlands) ---
+I18N = {
+    "en": {
+        "window_title": "OSCAP Studio — 2D Spatial Mapper & Native Capture Engine (v0.6)",
+        "status_searching": "  ● Searching Controller...  ",
+        "status_scanning": "  ● Scanning Ports...  ",
+        "status_disconnected": "  ● Disconnected  ",
+        "status_ready": "  ● {port} • Ready  ",
+        "status_active": "  ● {port} • Live Sync Active  ",
+        "port_lbl": "Port:",
+        "scan_btn": "Scan",
+        "start_sync": "▶  Start Live Sync",
+        "stop_sync": "⏹  Stop Live Sync",
+        "bg_btn": "⬇  Background Service",
+        "mapper_title": "2D Spatial Zone Mapper",
+        "mapper_sub": "Drag Green/Red ends to resize • Drag middle of strip to move",
+        "display_lbl": "Display:",
+        "primary_tag": "Primary",
+        "primary_display": "PRIMARY DISPLAY",
+        "display_n": "DISPLAY {n}",
+        "fps_target_fmt": "{w} × {h}  •  {fps} FPS Target",
+        "empty_canvas_hint": "No LED zones configured — Click '+ Add Zone' or 'LED Finder' to begin",
+        "fps_idle": "FPS:   0.0 / {target} (Idle)",
+        "tuning_title": "Live Sampling & Tone-Mapping",
+        "tuning_sub": "Real-time zero-latency updates",
+        "s_brightness": "Master Brightness",
+        "s_smoothing": "EMA Smoothing",
+        "instant": "Instant",
+        "s_saturation": "HDR Saturation Boost",
+        "s_depth": "Edge Sample Depth",
+        "fps_lock_lbl": "Target FPS Lock:",
+        "set_btn": "Set",
+        "presets_lbl": "Presets:",
+        "zones_title": "LED Strip Zones",
+        "zones_sub": "4 Buses (0–3)",
+        "add_zone": "+ Add Zone",
+        "dup_zone": "Duplicate",
+        "del_zone": "Delete",
+        "led_finder_btn": "🔍  LED Count & Zone Finder",
+        "insp_title": "Zone Inspector",
+        "zone_name": "Zone Name:",
+        "bus_channel": "Bus Channel (0–3):",
+        "start_led": "Start LED Address:",
+        "end_led": "End LED Address:",
+        "color_order": "Color Order:",
+        "auto_detect_order": "Auto-Detect Order",
+        "reverse_dir": "Reverse LED Direction (Flip Start ↔ End)",
+        "tools_title": "Alignment & Color Studio",
+        "snap_top": "⬆ Top Edge",
+        "snap_left": "⬅ Left Edge",
+        "snap_right": "➡ Right Edge",
+        "snap_bottom": "⬇ Bottom Edge",
+        "snap_center": "SNAP TO",
+        "open_cal_btn": "🎨  Open 7-Step Color Calibration Studio",
+        "save_btn": "💾  Apply & Save Configuration",
+        "saved_btn": "✔  Configuration Saved",
+        "copy_suffix": "(Copy)",
+        "zone_default_name": "Zone {n}",
+        # Dialogs & Popups
+        "cpp_not_loaded_title": "OSCAP C++ Backend Not Loaded",
+        "cpp_not_loaded_msg": "OSCAP is running in Python Fallback mode (no live screen capture).\n\n{err}",
+        "cpp_req_title": "C++ Capture Backend Required",
+        "cpp_req_msg": "The native C++ library (liboscap_core.so / oscap_core.dll) is not loaded.\n\n{err}",
+        "conn_failed_title": "Connection Failed",
+        "conn_failed_msg": "Could not connect to OSCAP controller. Check USB cable and click Scan.",
+        "auto_disc_title": "OSCAP Auto-Discovery",
+        "auto_disc_fail": "No OSCAP controller detected. Check USB cable and firmware.",
+        "bg_err_title": "OSCAP Background Service",
+        "bg_err_win": "oscap_daemon.exe not found. Please run cpp-backend\\loop\\build.bat first.",
+        "bg_err_linux": "Could not start run_background_linux.sh. Build cpp-backend first.",
+        "no_zones_title": "No LED Zones Configured",
+        "no_zones_msg": "Add at least one LED zone first (or use LED Count & Zone Finder).",
+        "ctrl_req_title": "Controller Required",
+        "ctrl_req_msg": "Connect to the OSCAP controller first before running a live LED test.",
+        "order_saved_title": "Color Order Saved",
+        "order_saved_msg": "Detected color order: {order}",
+        "cal_saved_title": "Calibration Saved",
+        "cal_saved_msg": "Color calibration profile saved to oscap_config.json.",
+        # Color Order Wizard
+        "cow_title": "OSCAP — Color Order Auto-Detection",
+        "cow_step": "STEP {cur} / 3  •  CHANNEL {cur} OF 3",
+        "cow_prompt": "Look at your physical LED strip.\nWhich color is glowing right now?",
+        "red": "RED",
+        "green": "GREEN",
+        "blue": "BLUE",
+        "cancel": "Cancel",
+        "close": "Close",
+        "cow_invalid_title": "Invalid Selection",
+        "cow_invalid_msg": "You selected '{order}'. Each primary color (Red, Green, Blue) must appear once. Restarting test.",
+        # Color Calibration Wizard
+        "ccw_title": "OSCAP — 7-Step Color Calibration Studio",
+        "ccw_step": "CALIBRATION STEP {cur} OF {total}",
+        "prev_btn": "◀ Previous",
+        "reset_defaults": "Reset Defaults",
+        "next_btn": "Next ▶",
+        "save_finish": "✔ Save & Finish",
+        # LED Count & Zone Finder Dialog
+        "lf_title": "OSCAP — Interactive LED Count & Zone Finder",
+        "lf_header": "Find Total Strip Length & Exact Zone Addresses",
+        "lf_desc": "Step Start & End LEDs live on your physical strip (-10 / -1 / +1 / +10). Start glows Green, middle glows White, End glows Red.",
+        "lf_bus": "Select LED Bus:",
+        "lf_start": "Start LED:",
+        "lf_end": "End LED:",
+        "lf_mode_markers": "Markers (Green → White → Red)",
+        "lf_mode_solid": "Solid White",
+        "lf_summary": "Bus {bus}  •  LED {start} → {end}  ({count} LEDs lit)",
+        "lf_apply_sel": "✔ Apply to Selected Zone",
+        "lf_create_new": "➕ Create New Zone",
+    },
+    "nl": {
+        "window_title": "OSCAP Studio — 2D Ruimtelijke Mapper & Native Capture Engine (v0.6)",
+        "status_searching": "  ● Controller zoeken...  ",
+        "status_scanning": "  ● Poorten scannen...  ",
+        "status_disconnected": "  ● Niet verbonden  ",
+        "status_ready": "  ● {port} • Gereed  ",
+        "status_active": "  ● {port} • Live Sync Actief  ",
+        "port_lbl": "Poort:",
+        "scan_btn": "Scan",
+        "start_sync": "▶  Start Live Sync",
+        "stop_sync": "⏹  Stop Live Sync",
+        "bg_btn": "⬇  Achtergrondservice",
+        "mapper_title": "2D Ruimtelijke Zone Mapper",
+        "mapper_sub": "Sleep Groen/Rood uiteinde voor lengte • Sleep midden om strip te verplaatsen",
+        "display_lbl": "Scherm:",
+        "primary_tag": "Primair",
+        "primary_display": "PRIMAIR SCHERM",
+        "display_n": "SCHERM {n}",
+        "fps_target_fmt": "{w} × {h}  •  {fps} FPS Doel",
+        "empty_canvas_hint": "Geen LED-zones ingesteld — Klik op '+ Zone toevoegen' of 'LED-zoeker'",
+        "fps_idle": "FPS:   0.0 / {target} (Inactief)",
+        "tuning_title": "Live Sampling & Kleurweergave",
+        "tuning_sub": "Real-time updates zonder vertraging",
+        "s_brightness": "Totale Helderheid",
+        "s_smoothing": "EMA Vloeiendheid",
+        "instant": "Direct",
+        "s_saturation": "HDR Verzadiging Boost",
+        "s_depth": "Rand Sample-diepte",
+        "fps_lock_lbl": "Doel FPS Limiet:",
+        "set_btn": "Zet",
+        "presets_lbl": "Presets:",
+        "zones_title": "LED-strip Zones",
+        "zones_sub": "4 Bussen (0–3)",
+        "add_zone": "+ Zone toevoegen",
+        "dup_zone": "Dupliceer",
+        "del_zone": "Verwijder",
+        "led_finder_btn": "🔍  LED-teller & Zonezoeker",
+        "insp_title": "Zone Eigenschappen",
+        "zone_name": "Zonenaam:",
+        "bus_channel": "Buskanaal (0–3):",
+        "start_led": "Start LED-adres:",
+        "end_led": "Eind LED-adres:",
+        "color_order": "Kleurvolgorde:",
+        "auto_detect_order": "Detecteer Volgorde",
+        "reverse_dir": "Draai LED-richting om (Start ↔ Eind)",
+        "tools_title": "Uitlijning & Kleurstudio",
+        "snap_top": "⬆ Bovenrand",
+        "snap_left": "⬅ Linkerrand",
+        "snap_right": "➡ Rechterrand",
+        "snap_bottom": "⬇ Onderrand",
+        "snap_center": "UITLIJNEN",
+        "open_cal_btn": "🎨  Open 7-Staps Kleurkalibratie Studio",
+        "save_btn": "💾  Toepassen & Opslaan",
+        "saved_btn": "✔  Configuratie Opgeslagen",
+        "copy_suffix": "(Kopie)",
+        "zone_default_name": "Zone {n}",
+        # Dialogs & Popups
+        "cpp_not_loaded_title": "OSCAP C++ Backend Niet Geladen",
+        "cpp_not_loaded_msg": "OSCAP draait in Python Fallback-modus (geen live schermopname).\n\n{err}",
+        "cpp_req_title": "C++ Capture Backend Vereist",
+        "cpp_req_msg": "De native C++ library (liboscap_core.so / oscap_core.dll) is niet geladen.\n\n{err}",
+        "conn_failed_title": "Verbinding Mislukt",
+        "conn_failed_msg": "Kon niet verbinden met de OSCAP-controller. Controleer de USB-kabel en klik op Scan.",
+        "auto_disc_title": "OSCAP Auto-Detectie",
+        "auto_disc_fail": "Geen OSCAP-controller gevonden. Controleer USB-kabel en firmware.",
+        "bg_err_title": "OSCAP Achtergrondservice",
+        "bg_err_win": "oscap_daemon.exe niet gevonden. Draai eerst cpp-backend\\loop\\build.bat.",
+        "bg_err_linux": "Kon run_background_linux.sh niet starten. Compileer eerst cpp-backend.",
+        "no_zones_title": "Geen LED-zones Ingesteld",
+        "no_zones_msg": "Voeg eerst minimaal één LED-zone toe (of gebruik de LED-teller & Zonezoeker).",
+        "ctrl_req_title": "Controller Vereist",
+        "ctrl_req_msg": "Verbind eerst met de OSCAP-controller voordat je een live LED-test uitvoert.",
+        "order_saved_title": "Kleurvolgorde Opgeslagen",
+        "order_saved_msg": "Gedetecteerde kleurvolgorde: {order}",
+        "cal_saved_title": "Kalibratie Opgeslagen",
+        "cal_saved_msg": "Kleurkalibratieprofiel opgeslagen in oscap_config.json.",
+        # Color Order Wizard
+        "cow_title": "OSCAP — Kleurvolgorde Auto-Detectie",
+        "cow_step": "STAP {cur} / 3  •  KANAAL {cur} VAN 3",
+        "cow_prompt": "Kijk naar je fysieke LED-strip.\nWelke kleur brandt er op dit moment?",
+        "red": "ROOD",
+        "green": "GROEN",
+        "blue": "BLAUW",
+        "cancel": "Annuleren",
+        "close": "Sluiten",
+        "cow_invalid_title": "Ongeldige Selectie",
+        "cow_invalid_msg": "Je koos '{order}'. Elke primaire kleur (Rood, Groen, Blauw) moet één keer voorkomen. Test start opnieuw.",
+        # Color Calibration Wizard
+        "ccw_title": "OSCAP — 7-Staps Kleurkalibratie Studio",
+        "ccw_step": "KALIBRATIESTAP {cur} VAN {total}",
+        "prev_btn": "◀ Vorige",
+        "reset_defaults": "Standaardwaarden",
+        "next_btn": "Volgende ▶",
+        "save_finish": "✔ Opslaan & Sluiten",
+        # LED Count & Zone Finder Dialog
+        "lf_title": "OSCAP — Interactieve LED-teller & Zonezoeker",
+        "lf_header": "Vind Totale Striplengte & Exacte Zone-adressen",
+        "lf_desc": "Verstel Start & Eind LED live op je strip (-10 / -1 / +1 / +10). Start brandt Groen, midden Wit, Eind Rood.",
+        "lf_bus": "Kies LED-bus:",
+        "lf_start": "Start LED:",
+        "lf_end": "Eind LED:",
+        "lf_mode_markers": "Markeringen (Groen → Wit → Rood)",
+        "lf_mode_solid": "Volledig Wit",
+        "lf_summary": "Bus {bus}  •  LED {start} → {end}  ({count} LEDs aan)",
+        "lf_apply_sel": "✔ Toepassen op Geselecteerde Zone",
+        "lf_create_new": "➕ Nieuwe Zone Aanmaken",
+    },
+}
+
+
+def tr_lang(lang: str, key: str, **kwargs) -> str:
+    table = I18N.get(lang, I18N["en"])
+    template = table.get(key, I18N["en"].get(key, key))
+    return template.format(**kwargs) if kwargs else template
+
+
+def point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx = x2 - x1
+    dy = y2 - y1
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1e-6:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    return math.hypot(px - proj_x, py - proj_y)
+
 
 class FlatButton(tk.Button):
     """Modern flat button with smooth hover transitions."""
@@ -91,6 +331,7 @@ class FlatButton(tk.Button):
             fg=fg,
             activebackground=hover_bg,
             activeforeground=fg,
+            disabledforeground=TEXT_MUTED,
             relief=tk.FLAT,
             bd=0,
             cursor="hand2",
@@ -189,27 +430,345 @@ class ModernSlider(tk.Frame):
         ratio = (self.value - self.from_) / max(1e-6, (self.to - self.from_))
         kx = pad + ratio * usable
 
-        # Inactive rail
         self.track.create_line(pad, cy, w - pad, cy, fill="#1E293B", width=4, capstyle=tk.ROUND)
-        # Active rail
         self.track.create_line(pad, cy, kx, cy, fill=self.accent, width=4, capstyle=tk.ROUND)
-        # Thumb halo & core
         self.track.create_oval(kx - 7, cy - 7, kx + 7, cy + 7, fill="#0F172A", outline=self.accent, width=2)
         self.track.create_oval(kx - 3, cy - 3, kx + 3, cy + 3, fill=TEXT_PRIMARY, outline="")
+
+
+class LedZoneFinderDialog(tk.Toplevel):
+    """Interactive live LED counter & zone boundary finder with -10/-1/+1/+10 stepping."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        engine: OscapEngine,
+        lang: str,
+        initial_bus: int = 0,
+        initial_start: int = 0,
+        initial_end: int = 29,
+        color_order: str = "RGB",
+        has_selected_zone: bool = False,
+        on_apply_selected=None,
+        on_create_zone=None,
+    ):
+        super().__init__(parent)
+        self.parent_win = parent
+        self.engine = engine
+        self.lang = lang
+        self.color_order = color_order
+        self.has_selected_zone = has_selected_zone
+        self.on_apply_selected = on_apply_selected
+        self.on_create_zone = on_create_zone
+
+        self.title(tr_lang(lang, "lf_title"))
+        self.geometry("540x430")
+        self.configure(bg=BG_ROOT)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        self.bus_var = tk.IntVar(value=max(0, min(3, int(initial_bus))))
+        self.start_var = tk.IntVar(value=max(0, min(MAX_LEDS_PER_BUS - 1, int(initial_start))))
+        self.end_var = tk.IntVar(value=max(0, min(MAX_LEDS_PER_BUS - 1, int(initial_end))))
+        self.marker_mode_var = tk.BooleanVar(value=True)
+
+        card = tk.Frame(self, bg=BG_CARD, highlightbackground=BORDER_SUBTLE, highlightthickness=1, padx=22, pady=18)
+        card.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
+
+        tk.Label(
+            card, text=tr_lang(lang, "lf_header"), fg=TEXT_PRIMARY, bg=BG_CARD, font=("Segoe UI", 12, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            card,
+            text=tr_lang(lang, "lf_desc"),
+            fg=TEXT_SECONDARY,
+            bg=BG_CARD,
+            font=("Segoe UI", 9),
+            wraplength=475,
+            justify="left",
+        ).pack(anchor="w", pady=(4, 14))
+
+        # Bus Selector (0..3)
+        bus_row = tk.Frame(card, bg=BG_CARD)
+        bus_row.pack(fill=tk.X, pady=(0, 12))
+        tk.Label(
+            bus_row, text=tr_lang(lang, "lf_bus"), fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9, "bold"), width=14, anchor="w"
+        ).pack(side=tk.LEFT)
+
+        self.bus_btns = []
+        for b_idx in range(4):
+            btn = FlatButton(
+                bus_row,
+                text=f"Bus {b_idx}",
+                width=8,
+                pady=4,
+                font=("Consolas", 9, "bold"),
+                command=lambda b=b_idx: self._select_bus(b),
+            )
+            btn.pack(side=tk.LEFT, padx=3)
+            self.bus_btns.append(btn)
+
+        # Start LED Row (-10, -1, Entry, +1, +10)
+        self._build_stepper_row(card, tr_lang(lang, "lf_start"), self.start_var, is_start=True)
+
+        # End LED Row (-10, -1, Entry, +1, +10)
+        self._build_stepper_row(card, tr_lang(lang, "lf_end"), self.end_var, is_start=False)
+
+        # Pattern Mode Switch
+        mode_row = tk.Frame(card, bg=BG_CARD)
+        mode_row.pack(fill=tk.X, pady=(8, 8))
+        tk.Radiobutton(
+            mode_row,
+            text=tr_lang(lang, "lf_mode_markers"),
+            variable=self.marker_mode_var,
+            value=True,
+            fg=TEXT_PRIMARY,
+            bg=BG_CARD,
+            activebackground=BG_CARD,
+            activeforeground=TEXT_PRIMARY,
+            selectcolor=BG_INPUT,
+            font=("Segoe UI", 9),
+            command=self._push_pattern,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        tk.Radiobutton(
+            mode_row,
+            text=tr_lang(lang, "lf_mode_solid"),
+            variable=self.marker_mode_var,
+            value=False,
+            fg=TEXT_PRIMARY,
+            bg=BG_CARD,
+            activebackground=BG_CARD,
+            activeforeground=TEXT_PRIMARY,
+            selectcolor=BG_INPUT,
+            font=("Segoe UI", 9),
+            command=self._push_pattern,
+        ).pack(side=tk.LEFT)
+
+        # Live Summary Pill
+        self.summary_lbl = tk.Label(
+            card,
+            text="",
+            fg=ACCENT_CYAN,
+            bg=BG_INPUT,
+            pady=7,
+            font=("Consolas", 10, "bold"),
+        )
+        self.summary_lbl.pack(fill=tk.X, pady=(6, 12))
+
+        # Bottom Actions
+        act_row = tk.Frame(card, bg=BG_CARD)
+        act_row.pack(side=tk.BOTTOM, fill=tk.X)
+
+        apply_btn = FlatButton(
+            act_row,
+            text=tr_lang(lang, "lf_apply_sel"),
+            bg="#0369A1" if has_selected_zone else BG_ELEVATED,
+            hover_bg="#0284C7",
+            padx=12,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+            state=tk.NORMAL if has_selected_zone else tk.DISABLED,
+            command=self._apply_to_selected,
+        )
+        apply_btn.pack(side=tk.LEFT)
+
+        FlatButton(
+            act_row,
+            text=tr_lang(lang, "lf_create_new"),
+            bg="#059669",
+            hover_bg=ACCENT_GREEN,
+            padx=12,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+            command=self._create_new_zone,
+        ).pack(side=tk.LEFT, padx=8)
+
+        FlatButton(
+            act_row,
+            text=tr_lang(lang, "close"),
+            bg=BG_ELEVATED,
+            hover_bg="#334155",
+            fg=TEXT_SECONDARY,
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9),
+            command=self._close,
+        ).pack(side=tk.RIGHT)
+
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._update_bus_btn_styles()
+        self._push_pattern()
+
+    def _build_stepper_row(self, parent, label_text: str, var: tk.IntVar, is_start: bool):
+        row = tk.Frame(parent, bg=BG_CARD)
+        row.pack(fill=tk.X, pady=5)
+
+        tk.Label(
+            row, text=label_text, fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9, "bold"), width=14, anchor="w"
+        ).pack(side=tk.LEFT)
+
+        for delta, txt in ((-10, "-10"), (-1, "-1")):
+            FlatButton(
+                row,
+                text=txt,
+                width=5,
+                pady=4,
+                bg=BG_ELEVATED,
+                hover_bg="#334155",
+                font=("Consolas", 9, "bold"),
+                command=lambda d=delta, s=is_start: self._step_value(s, d),
+            ).pack(side=tk.LEFT, padx=2)
+
+        spin = tk.Spinbox(
+            row,
+            from_=0,
+            to=MAX_LEDS_PER_BUS - 1,
+            textvariable=var,
+            width=7,
+            justify="center",
+            bg=BG_INPUT,
+            fg=ACCENT_GREEN if is_start else ACCENT_RED,
+            insertbackground=TEXT_PRIMARY,
+            buttonbackground=BG_ELEVATED,
+            relief=tk.FLAT,
+            font=("Consolas", 11, "bold"),
+            command=self._on_manual_entry,
+        )
+        spin.pack(side=tk.LEFT, padx=6)
+        spin.bind("<Return>", lambda _e: self._on_manual_entry())
+        spin.bind("<FocusOut>", lambda _e: self._on_manual_entry())
+
+        for delta, txt in ((1, "+1"), (10, "+10")):
+            FlatButton(
+                row,
+                text=txt,
+                width=5,
+                pady=4,
+                bg=BG_ELEVATED,
+                hover_bg="#334155",
+                font=("Consolas", 9, "bold"),
+                command=lambda d=delta, s=is_start: self._step_value(s, d),
+            ).pack(side=tk.LEFT, padx=2)
+
+    def _select_bus(self, new_bus: int):
+        old_bus = int(self.bus_var.get())
+        if old_bus != new_bus:
+            # Turn off LEDs on previous bus before switching
+            zeros = np.zeros((MAX_LEDS_PER_BUS, 3), dtype=np.uint8)
+            self.engine.set_test_override(old_bus, zeros, raw=True, color_order=self.color_order)
+        self.bus_var.set(new_bus)
+        self._update_bus_btn_styles()
+        self._push_pattern()
+
+    def _update_bus_btn_styles(self):
+        cur = int(self.bus_var.get())
+        for idx, btn in enumerate(self.bus_btns):
+            if idx == cur:
+                btn.set_colors(ACCENT_INDIGO, "#818CF8")
+            else:
+                btn.set_colors(BG_ELEVATED, "#334155")
+
+    def _step_value(self, is_start: bool, delta: int):
+        self._sanitize_vars()
+        if is_start:
+            nv = max(0, min(MAX_LEDS_PER_BUS - 1, self.start_var.get() + delta))
+            self.start_var.set(nv)
+            if nv > self.end_var.get():
+                self.end_var.set(nv)
+        else:
+            nv = max(0, min(MAX_LEDS_PER_BUS - 1, self.end_var.get() + delta))
+            self.end_var.set(nv)
+            if nv < self.start_var.get():
+                self.start_var.set(nv)
+        self._push_pattern()
+
+    def _on_manual_entry(self):
+        self._sanitize_vars()
+        self._push_pattern()
+
+    def _sanitize_vars(self):
+        try:
+            s = int(self.start_var.get())
+        except Exception:
+            s = 0
+        try:
+            e = int(self.end_var.get())
+        except Exception:
+            e = s
+        s = max(0, min(MAX_LEDS_PER_BUS - 1, s))
+        e = max(0, min(MAX_LEDS_PER_BUS - 1, e))
+        if s > e:
+            s, e = e, s
+        self.start_var.set(s)
+        self.end_var.set(e)
+
+    def _push_pattern(self):
+        self._sanitize_vars()
+        bus = int(self.bus_var.get())
+        s = int(self.start_var.get())
+        e = int(self.end_var.get())
+        count = e - s + 1
+
+        self.summary_lbl.config(
+            text=tr_lang(self.lang, "lf_summary", bus=bus, start=s, end=e, count=count)
+        )
+
+        # Send full MAX_LEDS_PER_BUS buffer so decrementing End LED immediately clears higher LEDs
+        frame = np.zeros((MAX_LEDS_PER_BUS, 3), dtype=np.uint8)
+        if self.marker_mode_var.get():
+            frame[s : e + 1] = [180, 210, 255]  # Crisp cool white body
+            frame[s] = [0, 255, 0]              # Bright Green Start LED
+            if e > s:
+                frame[e] = [255, 0, 0]          # Bright Red End LED
+        else:
+            frame[s : e + 1] = [255, 255, 255]
+
+        self.engine.set_test_override(bus, frame, raw=True, color_order=self.color_order)
+
+    def _apply_to_selected(self):
+        self._sanitize_vars()
+        bus, s, e = int(self.bus_var.get()), int(self.start_var.get()), int(self.end_var.get())
+        cb = self.on_apply_selected
+        self._close()
+        if cb:
+            cb(bus, s, e)
+
+    def _create_new_zone(self):
+        self._sanitize_vars()
+        bus, s, e = int(self.bus_var.get()), int(self.start_var.get()), int(self.end_var.get())
+        cb = self.on_create_zone
+        self._close()
+        if cb:
+            cb(bus, s, e)
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        # Clear LEDs on active test bus before closing
+        zeros = np.zeros((MAX_LEDS_PER_BUS, 3), dtype=np.uint8)
+        self.engine.set_test_override(int(self.bus_var.get()), zeros, raw=True, color_order=self.color_order)
+        self.engine.clear_test_override()
+        self.destroy()
+        self.parent_win.lift()
 
 
 class ColorOrderWizard(tk.Toplevel):
     """Modern 3-step interactive color order auto-detection wizard."""
 
     STEPS = [
-        ("Channel 1 of 3", np.array([255.0, 0.0, 0.0])),
-        ("Channel 2 of 3", np.array([0.0, 255.0, 0.0])),
-        ("Channel 3 of 3", np.array([0.0, 0.0, 255.0])),
+        np.array([255.0, 0.0, 0.0]),
+        np.array([0.0, 255.0, 0.0]),
+        np.array([0.0, 0.0, 255.0]),
     ]
 
-    def __init__(self, parent, engine: OscapEngine, strip: dict, on_detected):
+    def __init__(self, parent: tk.Tk, engine: OscapEngine, strip: dict, lang: str, on_detected):
         super().__init__(parent)
-        self.title("OSCAP — Color Order Auto-Detection")
+        self.parent_win = parent
+        self.lang = lang
+        self.title(tr_lang(lang, "cow_title"))
         self.geometry("450x270")
         self.configure(bg=BG_ROOT)
         self.resizable(False, False)
@@ -235,7 +794,7 @@ class ColorOrderWizard(tk.Toplevel):
 
         tk.Label(
             card,
-            text="Look at your physical LED strip.\nWhich color is glowing right now?",
+            text=tr_lang(lang, "cow_prompt"),
             fg=TEXT_PRIMARY,
             bg=BG_CARD,
             font=("Segoe UI", 12, "bold"),
@@ -247,7 +806,7 @@ class ColorOrderWizard(tk.Toplevel):
 
         FlatButton(
             btn_frame,
-            text="RED",
+            text=tr_lang(lang, "red"),
             bg="#DC2626",
             hover_bg="#EF4444",
             width=10,
@@ -258,7 +817,7 @@ class ColorOrderWizard(tk.Toplevel):
 
         FlatButton(
             btn_frame,
-            text="GREEN",
+            text=tr_lang(lang, "green"),
             bg="#059669",
             hover_bg="#10B981",
             width=10,
@@ -269,7 +828,7 @@ class ColorOrderWizard(tk.Toplevel):
 
         FlatButton(
             btn_frame,
-            text="BLUE",
+            text=tr_lang(lang, "blue"),
             bg="#2563EB",
             hover_bg="#3B82F6",
             width=10,
@@ -280,7 +839,7 @@ class ColorOrderWizard(tk.Toplevel):
 
         FlatButton(
             card,
-            text="Cancel",
+            text=tr_lang(lang, "cancel"),
             bg=BG_ELEVATED,
             hover_bg="#334155",
             fg=TEXT_SECONDARY,
@@ -294,9 +853,12 @@ class ColorOrderWizard(tk.Toplevel):
         self._apply_step()
 
     def _apply_step(self):
-        title, raw_rgb = self.STEPS[self.step_idx]
-        self.step_label.config(text=f"STEP {self.step_idx + 1} / 3  •  {title.upper()}")
-        frame = np.tile(raw_rgb, (self.total_leds, 1))
+        raw_rgb = self.STEPS[self.step_idx]
+        self.step_label.config(text=tr_lang(self.lang, "cow_step", cur=self.step_idx + 1))
+        frame = np.zeros((self.total_leds, 3), dtype=np.float32)
+        s0 = min(self.strip["start_led"], self.strip["end_led"])
+        s1 = max(self.strip["start_led"], self.strip["end_led"])
+        frame[s0 : s1 + 1] = raw_rgb
         self.engine.set_test_override(self.bus_id, frame, raw=True, color_order="RGB")
 
     def _record_answer(self, color_char: str):
@@ -310,9 +872,8 @@ class ColorOrderWizard(tk.Toplevel):
         detected_order = "".join(self.observed_channels)
         if detected_order not in COLOR_ORDERS:
             messagebox.showwarning(
-                "Invalid Selection",
-                f"You selected '{detected_order}'. Each primary color (Red, Green, Blue) "
-                "must appear once. Restarting test.",
+                tr_lang(self.lang, "cow_invalid_title"),
+                tr_lang(self.lang, "cow_invalid_msg", order=detected_order),
                 parent=self,
             )
             self.step_idx = 0
@@ -320,18 +881,27 @@ class ColorOrderWizard(tk.Toplevel):
             self._apply_step()
             return
 
-        self.on_detected(detected_order)
+        # Close modal & release grab BEFORE showing confirmation popup so popup never hides behind on Linux
+        cb = self.on_detected
         self._close()
+        self.parent_win.update_idletasks()
+        if cb:
+            cb(detected_order)
 
     def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
         self.engine.clear_test_override()
         self.destroy()
+        self.parent_win.lift()
 
 
 class ColorCalibrationWizard(tk.Toplevel):
     """7-step decoupled color calibration studio."""
 
-    SWATCHES = [
+    SWATCHES_EN = [
         {
             "name": "1. Pure White Reference (White Balance)",
             "desc": "Match RGB gains until the strip produces crisp, neutral pure white.",
@@ -401,9 +971,83 @@ class ColorCalibrationWizard(tk.Toplevel):
         },
     ]
 
-    def __init__(self, parent, engine: OscapEngine, config: dict, strip: dict, on_saved):
+    SWATCHES_NL = [
+        {
+            "name": "1. Puur Wit Referentie (Witbalans)",
+            "desc": "Stel RGB-gains af totdat de strip helder, neutraal wit licht geeft.",
+            "rgb": (255, 255, 255),
+            "hex": "#ffffff",
+            "controls": [
+                ("Rood Gain", "gain_r", 0.30, 1.00, 0.02, lambda v: f"{v:.2f}"),
+                ("Groen Gain", "gain_g", 0.30, 1.00, 0.02, lambda v: f"{v:.2f}"),
+                ("Blauw Gain", "gain_b", 0.30, 1.00, 0.02, lambda v: f"{v:.2f}"),
+            ],
+        },
+        {
+            "name": "2. 50% Neutraal Grijs (Midtone Gamma)",
+            "desc": "Balanceer gamma zodat grijs geen groene of paarse gloed vertoont.",
+            "rgb": (128, 128, 128),
+            "hex": "#808080",
+            "controls": [
+                ("Rood Gamma", "gamma_r", 0.60, 2.20, 0.02, lambda v: f"{v:.2f}"),
+                ("Groen Gamma", "gamma_g", 0.60, 2.20, 0.02, lambda v: f"{v:.2f}"),
+                ("Blauw Gamma", "gamma_b", 0.60, 2.20, 0.02, lambda v: f"{v:.2f}"),
+            ],
+        },
+        {
+            "name": "3. Puur Geel Referentie (Selectieve Tint)",
+            "desc": "Corrigeer warme tinten als geel te groenig oogt (wit & grijs blijven vast).",
+            "rgb": (255, 255, 0),
+            "hex": "#ffff00",
+            "controls": [
+                ("Warme Tintverschuiving", "hue_shift_warm", -25.0, 25.0, 0.5, lambda v: f"{v:+.1f}°"),
+            ],
+        },
+        {
+            "name": "4. Warm Oranje Referentie (Selectieve Tint)",
+            "desc": "Stel warme tint fijn af zodat oranje diep blijft zonder geel te worden.",
+            "rgb": (255, 110, 0),
+            "hex": "#ff6e00",
+            "controls": [
+                ("Warme Tintverschuiving", "hue_shift_warm", -25.0, 25.0, 0.5, lambda v: f"{v:+.1f}°"),
+            ],
+        },
+        {
+            "name": "5. Helder Cyaan Referentie (Selectieve Tint)",
+            "desc": "Verschuif cyaan richting hemelsblauw als water/lucht te groen lijkt.",
+            "rgb": (0, 210, 255),
+            "hex": "#00d2ff",
+            "controls": [
+                ("Cyaan Tintverschuiving", "hue_shift_cyan", -25.0, 25.0, 0.5, lambda v: f"{v:+.1f}°"),
+            ],
+        },
+        {
+            "name": "6. Diep Paars Referentie (Selectieve Tint)",
+            "desc": "Verschuif violet richting magenta als blauw overheerst in paarse tinten.",
+            "rgb": (165, 0, 255),
+            "hex": "#a500ff",
+            "controls": [
+                ("Paars Tintverschuiving", "hue_shift_purple", -25.0, 25.0, 0.5, lambda v: f"{v:+.1f}°"),
+            ],
+        },
+        {
+            "name": "7. Donkere Schaduw Drempel (Zwartpunt)",
+            "desc": "Verhoog drempel zodat bijna-zwarte scènes volledig doven zonder restgloed.",
+            "rgb": (10, 10, 10),
+            "hex": "#0a0a0a",
+            "controls": [
+                ("Zwartdrempel", "black_cutoff", 0.0, 25.0, 0.5, lambda v: f"{v:.1f}"),
+            ],
+        },
+    ]
+
+    def __init__(self, parent: tk.Tk, engine: OscapEngine, config: dict, strip: dict, lang: str, on_saved):
         super().__init__(parent)
-        self.title("OSCAP — 7-Step Color Calibration Studio")
+        self.parent_win = parent
+        self.lang = lang
+        self.swatches = self.SWATCHES_NL if lang == "nl" else self.SWATCHES_EN
+
+        self.title(tr_lang(lang, "ccw_title"))
         self.geometry("540x480")
         self.configure(bg=BG_ROOT)
         self.resizable(False, False)
@@ -456,20 +1100,20 @@ class ColorCalibrationWizard(tk.Toplevel):
         nav_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
 
         self.prev_btn = FlatButton(
-            nav_frame, text="◀ Previous", width=11, pady=5, bg=BG_ELEVATED, hover_bg="#334155",
+            nav_frame, text=tr_lang(lang, "prev_btn"), width=11, pady=5, bg=BG_ELEVATED, hover_bg="#334155",
             font=("Segoe UI", 9, "bold"), command=self._prev_swatch
         )
         self.prev_btn.pack(side=tk.LEFT)
 
         FlatButton(
-            nav_frame, text="Reset Defaults", width=13, pady=5, bg=BG_ELEVATED, hover_bg="#334155",
+            nav_frame, text=tr_lang(lang, "reset_defaults"), width=15, pady=5, bg=BG_ELEVATED, hover_bg="#334155",
             fg=TEXT_SECONDARY, font=("Segoe UI", 9), command=self._reset_defaults
         ).pack(side=tk.LEFT, padx=8)
 
         self.next_btn = FlatButton(
             nav_frame,
-            text="Next ▶",
-            width=14,
+            text=tr_lang(lang, "next_btn"),
+            width=16,
             pady=5,
             bg=ACCENT_INDIGO,
             hover_bg="#818CF8",
@@ -482,9 +1126,11 @@ class ColorCalibrationWizard(tk.Toplevel):
         self._render_swatch()
 
     def _render_swatch(self):
-        swatch = self.SWATCHES[self.swatch_idx]
+        swatch = self.swatches[self.swatch_idx]
         r, g, b = swatch["rgb"]
-        self.step_pill.config(text=f"CALIBRATION STEP {self.swatch_idx + 1} OF {len(self.SWATCHES)}")
+        self.step_pill.config(
+            text=tr_lang(self.lang, "ccw_step", cur=self.swatch_idx + 1, total=len(self.swatches))
+        )
         self.title_lbl.config(text=swatch["name"])
         self.desc_lbl.config(text=swatch["desc"])
         self.swatch_box.config(bg=swatch["hex"])
@@ -497,11 +1143,11 @@ class ColorCalibrationWizard(tk.Toplevel):
         )
 
         self.prev_btn.config(state=tk.NORMAL if self.swatch_idx > 0 else tk.DISABLED)
-        if self.swatch_idx == len(self.SWATCHES) - 1:
-            self.next_btn.config(text="✔ Save & Finish")
+        if self.swatch_idx == len(self.swatches) - 1:
+            self.next_btn.config(text=tr_lang(self.lang, "save_finish"))
             self.next_btn.set_colors("#059669", ACCENT_GREEN)
         else:
-            self.next_btn.config(text="Next ▶")
+            self.next_btn.config(text=tr_lang(self.lang, "next_btn"))
             self.next_btn.set_colors(ACCENT_INDIGO, "#818CF8")
 
         for w in self.sliders_container.winfo_children():
@@ -530,7 +1176,7 @@ class ColorCalibrationWizard(tk.Toplevel):
         self._push_live_test_color()
 
     def _push_live_test_color(self):
-        rgb = np.array(self.SWATCHES[self.swatch_idx]["rgb"], dtype=np.float32)
+        rgb = np.array(self.swatches[self.swatch_idx]["rgb"], dtype=np.float32)
         frame = np.tile(rgb, (self.total_leds, 1))
         self.engine.set_test_override(
             self.bus_id, frame, raw=False, color_order=self.color_order
@@ -546,49 +1192,135 @@ class ColorCalibrationWizard(tk.Toplevel):
             self._render_swatch()
 
     def _next_swatch(self):
-        if self.swatch_idx < len(self.SWATCHES) - 1:
+        if self.swatch_idx < len(self.swatches) - 1:
             self.swatch_idx += 1
             self._render_swatch()
         else:
-            self.on_saved()
+            # Close modal window FIRST so confirmation dialog pops cleanly to the foreground on Linux
+            cb = self.on_saved
             self._close()
+            self.parent_win.update_idletasks()
+            if cb:
+                cb()
 
     def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
         self.engine.clear_test_override()
         self.destroy()
+        self.parent_win.lift()
 
 
 class OscapVisualizerApp:
     def __init__(self, root: tk.Tk, debug: bool = False):
         self.root = root
         self.debug = debug
-        self.root.title("OSCAP Studio — 2D Spatial Mapper & Native Capture Engine (v0.55)")
-        self.root.geometry("1220x805")
-        self.root.minsize(1160, 760)
+        self.config = load_config()
+        self.lang = self.config.get("language", "en")
+        if self.lang not in ("en", "nl"):
+            self.lang = "en"
+
+        self.root.title(self.tr("window_title"))
+        self.root.geometry("1240x825")
+        self.root.minsize(1180, 775)
         self.root.configure(bg=BG_ROOT)
 
-        self.config = load_config()
         self.engine = OscapEngine(self.config, debug=debug)
         self.engine.on_sync_state_changed = self._handle_engine_sync_changed
         self.engine.on_connection_changed = self._handle_engine_conn_changed
 
         self.selected_idx = 0
-        self.dragging = None  # (strip_idx, "p1" | "p2")
+        self.dragging = None
+        self._connect_busy = False
+        self.monitors = []
 
         # 2D Spatial Canvas Geometry
         self.canvas_w = 740
-        self.canvas_h = 435
-        self.mon_x0, self.mon_y0 = 125, 68
-        self.mon_x1, self.mon_y1 = 615, 344
+        self.canvas_h = 420
+        self.mon_x0, self.mon_y0 = 125, 64
+        self.mon_x1, self.mon_y1 = 615, 334
 
         self._configure_ttk_theme()
+        self._refresh_monitors_data()
         self._build_ui()
         self._refresh_strip_list()
         self._load_strip_to_form()
         self._redraw_canvas()
 
         self._update_preview_loop()
-        self.root.after(180, self._auto_connect_startup)
+        self.root.after(120, self._auto_connect_startup)
+
+    def tr(self, key: str, **kwargs) -> str:
+        return tr_lang(self.lang, key, **kwargs)
+
+    def _set_language(self, new_lang: str):
+        if new_lang not in ("en", "nl") or new_lang == self.lang:
+            return
+        self.lang = new_lang
+        self.config["language"] = new_lang
+        self.root.title(self.tr("window_title"))
+
+        cur_port = self.com_var.get()
+        for w in self.root.winfo_children():
+            w.destroy()
+        self._build_ui()
+        self.com_var.set(cur_port)
+        self._refresh_strip_list()
+        self._load_strip_to_form()
+        self._sync_header_status_labels()
+        self._redraw_canvas()
+
+    def _sync_header_status_labels(self):
+        if self.engine.sync_active:
+            self.start_btn.config(text=self.tr("stop_sync"))
+            self.start_btn.set_colors("#DC2626", ACCENT_RED)
+            self.status_pill.config(
+                text=self.tr("status_active", port=self.config.get("com_port", "AUTO")),
+                fg=ACCENT_CYAN,
+            )
+        elif self.engine.connected:
+            self.start_btn.config(text=self.tr("start_sync"))
+            self.start_btn.set_colors("#059669", ACCENT_GREEN)
+            self.status_pill.config(
+                text=self.tr("status_ready", port=self.config.get("com_port", "AUTO")),
+                fg=ACCENT_GREEN,
+            )
+        else:
+            self.start_btn.config(text=self.tr("start_sync"))
+            self.start_btn.set_colors("#059669", ACCENT_GREEN)
+            self.status_pill.config(text=self.tr("status_disconnected"), fg=ACCENT_RED)
+
+    def _refresh_monitors_data(self):
+        fallback_w = max(800, self.root.winfo_screenwidth())
+        fallback_h = max(600, self.root.winfo_screenheight())
+        self.monitors = self.engine.get_monitors(fallback_res=(fallback_w, fallback_h))
+        cur_idx = int(self.config.get("monitor_idx", 0))
+        if cur_idx < 0 or cur_idx >= len(self.monitors):
+            self.config["monitor_idx"] = 0
+
+    def _clean_monitor_name(self, m: dict) -> str:
+        raw = (m.get("name") or "").strip()
+        if not raw or raw.lower() in ("generic pnp monitor", f"display {m['index'] + 1}".lower()):
+            return ""
+        return raw
+
+    def _format_monitor_choice(self, m: dict) -> str:
+        idx = m["index"]
+        prim = f" ({self.tr('primary_tag')})" if m.get("is_primary") else ""
+        clean_name = self._clean_monitor_name(m)
+        prefix = f"{idx + 1}: {clean_name}" if clean_name else f"{self.tr('display_n', n=idx + 1).title()}"
+        return f"{prefix} — {m['width']} × {m['height']}{prim}"
+
+    def _current_monitor_info(self) -> dict:
+        if not self.monitors:
+            self._refresh_monitors_data()
+        idx = int(self.config.get("monitor_idx", 0))
+        for m in self.monitors:
+            if m["index"] == idx:
+                return m
+        return self.monitors[0]
 
     def _configure_ttk_theme(self):
         style = ttk.Style()
@@ -646,7 +1378,7 @@ class OscapVisualizerApp:
         topbar.pack(fill=tk.X, side=tk.TOP)
         topbar.pack_propagate(False)
 
-        # Brand Badge + Title
+        # Brand Badge + Title + Language Switcher
         brand_frame = tk.Frame(topbar, bg=BG_CARD)
         brand_frame.pack(side=tk.LEFT, pady=10)
 
@@ -672,23 +1404,49 @@ class OscapVisualizerApp:
             font=("Consolas", 8, "bold"),
             pady=3,
         )
-        self.engine_pill.pack(side=tk.LEFT, padx=(12, 0))
+        self.engine_pill.pack(side=tk.LEFT, padx=(12, 10))
 
-        # Right Header Controls: Connection + Port + Start/Stop
+        # EN / NL Language Toggle Pill
+        lang_box = tk.Frame(brand_frame, bg=BG_INPUT, padx=2, pady=2)
+        lang_box.pack(side=tk.LEFT)
+        FlatButton(
+            lang_box,
+            text="EN",
+            bg=ACCENT_INDIGO if self.lang == "en" else BG_INPUT,
+            hover_bg="#818CF8" if self.lang == "en" else BG_ELEVATED,
+            fg=TEXT_PRIMARY if self.lang == "en" else TEXT_SECONDARY,
+            padx=7,
+            pady=2,
+            font=("Consolas", 8, "bold"),
+            command=lambda: self._set_language("en"),
+        ).pack(side=tk.LEFT)
+        FlatButton(
+            lang_box,
+            text="NL",
+            bg=ACCENT_INDIGO if self.lang == "nl" else BG_INPUT,
+            hover_bg="#818CF8" if self.lang == "nl" else BG_ELEVATED,
+            fg=TEXT_PRIMARY if self.lang == "nl" else TEXT_SECONDARY,
+            padx=7,
+            pady=2,
+            font=("Consolas", 8, "bold"),
+            command=lambda: self._set_language("nl"),
+        ).pack(side=tk.LEFT)
+
+        # Right Header Controls: Connection + Port + Start/Stop + Background
         ctrl_bar = tk.Frame(topbar, bg=BG_CARD)
         ctrl_bar.pack(side=tk.RIGHT, pady=10)
 
         self.status_pill = tk.Label(
             ctrl_bar,
-            text="  ● Searching Controller...  ",
+            text=self.tr("status_searching"),
             fg=ACCENT_AMBER,
             bg=BG_INPUT,
             font=("Segoe UI", 9, "bold"),
             pady=4,
         )
-        self.status_pill.pack(side=tk.LEFT, padx=(0, 12))
+        self.status_pill.pack(side=tk.LEFT, padx=(0, 10))
 
-        tk.Label(ctrl_bar, text="Port:", fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9)).pack(
+        tk.Label(ctrl_bar, text=self.tr("port_lbl"), fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9)).pack(
             side=tk.LEFT, padx=(0, 4)
         )
         self.com_var = tk.StringVar(value=self.config.get("com_port", "AUTO"))
@@ -696,28 +1454,29 @@ class OscapVisualizerApp:
             ctrl_bar,
             textvariable=self.com_var,
             values=["AUTO"] + list_candidate_ports(),
-            width=8,
+            width=11 if sys.platform.startswith("linux") else 8,
             style="Dark.TCombobox",
         )
         self.port_combo.pack(side=tk.LEFT, padx=(0, 6))
 
-        FlatButton(
+        self.scan_btn = FlatButton(
             ctrl_bar,
-            text="Scan",
+            text=self.tr("scan_btn"),
             bg=BG_ELEVATED,
             hover_bg="#334155",
             padx=10,
             pady=4,
             font=("Segoe UI", 8, "bold"),
             command=self._auto_detect_port,
-        ).pack(side=tk.LEFT, padx=(0, 10))
+        )
+        self.scan_btn.pack(side=tk.LEFT, padx=(0, 10))
 
         self.start_btn = FlatButton(
             ctrl_bar,
-            text="▶  Start Live Sync",
+            text=self.tr("start_sync"),
             bg="#059669",
             hover_bg=ACCENT_GREEN,
-            padx=16,
+            padx=14,
             pady=5,
             font=("Segoe UI", 9, "bold"),
             command=self._toggle_engine,
@@ -726,31 +1485,64 @@ class OscapVisualizerApp:
 
         FlatButton(
             ctrl_bar,
-            text="⬇  Background Tray",
+            text=self.tr("bg_btn"),
             bg=BG_ELEVATED,
             hover_bg="#334155",
             fg=ACCENT_CYAN,
-            padx=12,
+            padx=11,
             pady=5,
             font=("Segoe UI", 8, "bold"),
             command=self._switch_to_background_service,
         ).pack(side=tk.LEFT, padx=(8, 0))
 
-
         # ================= MAIN BODY CONTAINER =================
         body = tk.Frame(self.root, bg=BG_ROOT)
         body.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
 
-        # LEFT COLUMN: 2D Spatial Mapper + Telemetry + Sliders
+        # LEFT COLUMN: 2D Spatial Mapper + Monitor Selector + Telemetry + Sliders
         left_col = tk.Frame(body, bg=BG_ROOT)
         left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12))
 
         mapper_card = self._make_card(
             left_col,
-            title="2D Spatial Zone Mapper",
-            subtitle="Drag Green (Start) or Red (End) nodes • Click strip to inspect",
+            title=self.tr("mapper_title"),
+            subtitle=self.tr("mapper_sub"),
             fill=tk.X,
         )
+
+        # Display / Monitor Selector Toolbar
+        disp_bar = tk.Frame(mapper_card, bg=BG_CARD)
+        disp_bar.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Label(
+            disp_bar, text=self.tr("display_lbl"), fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9, "bold")
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        mon_choices = [self._format_monitor_choice(m) for m in self.monitors]
+        cur_mon_idx = min(max(0, int(self.config.get("monitor_idx", 0))), max(0, len(mon_choices) - 1))
+        self.monitor_var = tk.StringVar(value=mon_choices[cur_mon_idx] if mon_choices else "")
+
+        self.monitor_combo = ttk.Combobox(
+            disp_bar,
+            textvariable=self.monitor_var,
+            values=mon_choices,
+            state="readonly",
+            width=42,
+            style="Dark.TCombobox",
+        )
+        self.monitor_combo.pack(side=tk.LEFT)
+        self.monitor_combo.bind("<<ComboboxSelected>>", self._on_monitor_selected)
+
+        FlatButton(
+            disp_bar,
+            text="↻",
+            bg=BG_ELEVATED,
+            hover_bg="#334155",
+            padx=8,
+            pady=2,
+            font=("Segoe UI", 9, "bold"),
+            command=self._on_refresh_monitors_clicked,
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         self.canvas = tk.Canvas(
             mapper_card,
@@ -771,7 +1563,7 @@ class OscapVisualizerApp:
 
         self.fps_lbl = tk.Label(
             telem_bar,
-            text=f"FPS: 0.0 / {self.config.get('target_fps', 165)} (Idle)",
+            text=self.tr("fps_idle", target=self.config.get("target_fps", 60)),
             fg=TEXT_SECONDARY,
             bg=BG_INPUT,
             font=("Consolas", 9, "bold"),
@@ -790,8 +1582,8 @@ class OscapVisualizerApp:
         # Engine Tuning Card (2x2 Sliders + FPS Presets)
         tuning_card = self._make_card(
             left_col,
-            title="Live Sampling & Tone-Mapping",
-            subtitle="Real-time zero-latency updates",
+            title=self.tr("tuning_title"),
+            subtitle=self.tr("tuning_sub"),
             fill=tk.BOTH,
             expand=True,
             pady=(10, 0),
@@ -804,7 +1596,7 @@ class OscapVisualizerApp:
 
         s_bright = ModernSlider(
             sliders_grid,
-            "Master Brightness",
+            self.tr("s_brightness"),
             0.05,
             1.0,
             0.05,
@@ -817,12 +1609,12 @@ class OscapVisualizerApp:
 
         s_smooth = ModernSlider(
             sliders_grid,
-            "EMA Smoothing",
+            self.tr("s_smoothing"),
             0.0,
             1.0,
             0.05,
             self.config["smoothing"],
-            fmt_func=lambda v: "Instant" if v <= 0.01 else f"{int(round(v * 100))}%",
+            fmt_func=lambda v: self.tr("instant") if v <= 0.01 else f"{int(round(v * 100))}%",
             accent=ACCENT_INDIGO,
             on_change=lambda v: self._on_tuning_change("smoothing", v),
         )
@@ -830,7 +1622,7 @@ class OscapVisualizerApp:
 
         s_sat = ModernSlider(
             sliders_grid,
-            "HDR Saturation Boost",
+            self.tr("s_saturation"),
             1.0,
             2.2,
             0.05,
@@ -843,7 +1635,7 @@ class OscapVisualizerApp:
 
         s_depth = ModernSlider(
             sliders_grid,
-            "Edge Sample Depth",
+            self.tr("s_depth"),
             0.02,
             0.35,
             0.01,
@@ -859,10 +1651,10 @@ class OscapVisualizerApp:
         fps_row.pack(fill=tk.X, pady=(12, 0))
 
         tk.Label(
-            fps_row, text="Target FPS Lock:", fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9, "bold")
+            fps_row, text=self.tr("fps_lock_lbl"), fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9, "bold")
         ).pack(side=tk.LEFT, padx=(0, 8))
 
-        self.fps_var = tk.StringVar(value=str(self.config.get("target_fps", 165)))
+        self.fps_var = tk.StringVar(value=str(self.config.get("target_fps", 60)))
         fps_spin = tk.Spinbox(
             fps_row,
             from_=1,
@@ -883,7 +1675,7 @@ class OscapVisualizerApp:
 
         FlatButton(
             fps_row,
-            text="Set",
+            text=self.tr("set_btn"),
             bg=BG_ELEVATED,
             hover_bg="#334155",
             padx=8,
@@ -892,7 +1684,7 @@ class OscapVisualizerApp:
             command=self._apply_fps_lock,
         ).pack(side=tk.LEFT, padx=(4, 14))
 
-        tk.Label(fps_row, text="Presets:", fg=TEXT_MUTED, bg=BG_CARD, font=("Segoe UI", 8)).pack(
+        tk.Label(fps_row, text=self.tr("presets_lbl"), fg=TEXT_MUTED, bg=BG_CARD, font=("Segoe UI", 8)).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         for preset in (30, 60, 120, 144, 165, 240):
@@ -909,16 +1701,18 @@ class OscapVisualizerApp:
             ).pack(side=tk.LEFT, padx=2)
 
         # ================= RIGHT SIDEBAR: ZONES & INSPECTOR =================
-        right_col = tk.Frame(body, bg=BG_ROOT, width=410)
+        right_col = tk.Frame(body, bg=BG_ROOT, width=415)
         right_col.pack(side=tk.RIGHT, fill=tk.Y)
         right_col.pack_propagate(False)
 
         # Card 1: LED Strip Zones
-        zones_card = self._make_card(right_col, title="LED Strip Zones", subtitle="Bus & Address Map", fill=tk.X)
+        zones_card = self._make_card(
+            right_col, title=self.tr("zones_title"), subtitle=self.tr("zones_sub"), fill=tk.X
+        )
 
         self.strip_listbox = tk.Listbox(
             zones_card,
-            height=5,
+            height=4,
             bg=BG_INPUT,
             fg=TEXT_PRIMARY,
             selectbackground=ACCENT_INDIGO,
@@ -932,30 +1726,31 @@ class OscapVisualizerApp:
         self.strip_listbox.bind("<<ListboxSelect>>", self._on_select_strip)
 
         zone_btns = tk.Frame(zones_card, bg=BG_CARD)
-        zone_btns.pack(fill=tk.X, pady=(8, 0))
+        zone_btns.pack(fill=tk.X, pady=(8, 6))
         FlatButton(
             zone_btns,
-            text="+ Add Zone",
-            bg=BG_ELEVATED,
-            hover_bg="#334155",
+            text=self.tr("add_zone"),
+            bg="#059669",
+            hover_bg=ACCENT_GREEN,
             padx=10,
             pady=4,
             font=("Segoe UI", 8, "bold"),
             command=self._add_strip,
         ).pack(side=tk.LEFT)
-        FlatButton(
+        self.dup_btn = FlatButton(
             zone_btns,
-            text="Duplicate",
+            text=self.tr("dup_zone"),
             bg=BG_ELEVATED,
             hover_bg="#334155",
             padx=10,
             pady=4,
             font=("Segoe UI", 8),
             command=self._duplicate_strip,
-        ).pack(side=tk.LEFT, padx=6)
-        FlatButton(
+        )
+        self.dup_btn.pack(side=tk.LEFT, padx=6)
+        self.del_btn = FlatButton(
             zone_btns,
-            text="Delete",
+            text=self.tr("del_zone"),
             bg="#450A0A",
             hover_bg="#7F1D1D",
             fg="#FCA5A5",
@@ -963,119 +1758,128 @@ class OscapVisualizerApp:
             pady=4,
             font=("Segoe UI", 8),
             command=self._delete_strip,
-        ).pack(side=tk.RIGHT)
+        )
+        self.del_btn.pack(side=tk.RIGHT)
+
+        FlatButton(
+            zones_card,
+            text=self.tr("led_finder_btn"),
+            bg="#0F766E",
+            hover_bg="#0D9488",
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+            command=self._open_led_zone_finder,
+        ).pack(fill=tk.X)
 
         # Card 2: Zone Properties Inspector
-        insp_card = self._make_card(right_col, title="Zone Inspector", fill=tk.X, pady=(10, 0))
+        insp_card = self._make_card(right_col, title=self.tr("insp_title"), fill=tk.X, pady=(10, 0))
 
         self.name_var = tk.StringVar()
         self.bus_var = tk.IntVar()
         self.start_led_var = tk.IntVar()
         self.end_led_var = tk.IntVar()
-        self.order_var = tk.StringVar()
+        self.order_var = tk.StringVar(value="RGB")
         self.rev_var = tk.BooleanVar()
 
         form = tk.Frame(insp_card, bg=BG_CARD)
         form.pack(fill=tk.X)
         form.columnconfigure(1, weight=1)
 
-        self._form_row(
+        self.name_entry = tk.Entry(
             form,
-            "Zone Name:",
-            tk.Entry(
-                form,
-                textvariable=self.name_var,
-                bg=BG_INPUT,
-                fg=TEXT_PRIMARY,
-                insertbackground=TEXT_PRIMARY,
-                relief=tk.FLAT,
-                font=("Segoe UI", 9),
-            ),
-            0,
+            textvariable=self.name_var,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            disabledbackground=BG_ROOT,
+            disabledforeground=TEXT_MUTED,
+            insertbackground=TEXT_PRIMARY,
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
         )
-        self._form_row(
-            form,
-            "Bus Channel (0–2):",
-            tk.Spinbox(
-                form,
-                from_=0,
-                to=2,
-                textvariable=self.bus_var,
-                width=6,
-                bg=BG_INPUT,
-                fg=TEXT_PRIMARY,
-                buttonbackground=BG_ELEVATED,
-                relief=tk.FLAT,
-                font=("Consolas", 9, "bold"),
-            ),
-            1,
-        )
-        self._form_row(
-            form,
-            "Start LED Address:",
-            tk.Spinbox(
-                form,
-                from_=0,
-                to=299,
-                textvariable=self.start_led_var,
-                width=8,
-                bg=BG_INPUT,
-                fg=TEXT_PRIMARY,
-                buttonbackground=BG_ELEVATED,
-                relief=tk.FLAT,
-                font=("Consolas", 9),
-            ),
-            2,
-        )
-        self._form_row(
-            form,
-            "End LED Address:",
-            tk.Spinbox(
-                form,
-                from_=0,
-                to=299,
-                textvariable=self.end_led_var,
-                width=8,
-                bg=BG_INPUT,
-                fg=TEXT_PRIMARY,
-                buttonbackground=BG_ELEVATED,
-                relief=tk.FLAT,
-                font=("Consolas", 9),
-            ),
-            3,
-        )
+        self._form_row(form, self.tr("zone_name"), self.name_entry, 0)
 
-        # Color Order Row
-        tk.Label(form, text="Color Order:", fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9)).grid(
+        # 4 LED Buses: 0..3
+        self.bus_spin = tk.Spinbox(
+            form,
+            from_=0,
+            to=3,
+            textvariable=self.bus_var,
+            width=6,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            disabledbackground=BG_ROOT,
+            disabledforeground=TEXT_MUTED,
+            buttonbackground=BG_ELEVATED,
+            relief=tk.FLAT,
+            font=("Consolas", 9, "bold"),
+        )
+        self._form_row(form, self.tr("bus_channel"), self.bus_spin, 1)
+
+        self.start_spin = tk.Spinbox(
+            form,
+            from_=0,
+            to=MAX_LEDS_PER_BUS - 1,
+            textvariable=self.start_led_var,
+            width=8,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            disabledbackground=BG_ROOT,
+            disabledforeground=TEXT_MUTED,
+            buttonbackground=BG_ELEVATED,
+            relief=tk.FLAT,
+            font=("Consolas", 9),
+        )
+        self._form_row(form, self.tr("start_led"), self.start_spin, 2)
+
+        self.end_spin = tk.Spinbox(
+            form,
+            from_=0,
+            to=MAX_LEDS_PER_BUS - 1,
+            textvariable=self.end_led_var,
+            width=8,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            disabledbackground=BG_ROOT,
+            disabledforeground=TEXT_MUTED,
+            buttonbackground=BG_ELEVATED,
+            relief=tk.FLAT,
+            font=("Consolas", 9),
+        )
+        self._form_row(form, self.tr("end_led"), self.end_spin, 3)
+
+        # Color Order Selector + Auto-Detect Row
+        tk.Label(form, text=self.tr("color_order"), fg=TEXT_SECONDARY, bg=BG_CARD, font=("Segoe UI", 9)).grid(
             row=4, column=0, sticky="w", pady=4
         )
         order_cell = tk.Frame(form, bg=BG_CARD)
         order_cell.grid(row=4, column=1, sticky="ew", pady=4, padx=(8, 0))
 
-        tk.Label(
+        self.order_combo = ttk.Combobox(
             order_cell,
             textvariable=self.order_var,
-            fg=ACCENT_CYAN,
-            bg=BG_INPUT,
-            width=5,
-            pady=2,
-            font=("Consolas", 9, "bold"),
-        ).pack(side=tk.LEFT)
+            values=list(COLOR_ORDERS.keys()),
+            state="readonly",
+            width=6,
+            style="Dark.TCombobox",
+        )
+        self.order_combo.pack(side=tk.LEFT)
+        self.order_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_order_changed())
 
-        FlatButton(
+        self.detect_order_btn = FlatButton(
             order_cell,
-            text="Auto-Detect Order",
+            text=self.tr("auto_detect_order"),
             bg="#0369A1",
             hover_bg="#0284C7",
             padx=10,
             pady=2,
             font=("Segoe UI", 8, "bold"),
             command=self._open_color_order_wizard,
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        )
+        self.detect_order_btn.pack(side=tk.LEFT, padx=(8, 0))
 
-        tk.Checkbutton(
+        self.rev_check = tk.Checkbutton(
             form,
-            text="Reverse LED Direction (Flip Start ↔ End)",
+            text=self.tr("reverse_dir"),
             variable=self.rev_var,
             fg=TEXT_PRIMARY,
             bg=BG_CARD,
@@ -1084,10 +1888,13 @@ class OscapVisualizerApp:
             selectcolor=BG_INPUT,
             font=("Segoe UI", 9),
             command=self._on_reverse_toggled,
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        )
+        self.rev_check.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         # Card 3: Quick Snap & Calibration Tools
-        tools_card = self._make_card(right_col, title="Alignment & Color Studio", fill=tk.BOTH, expand=True, pady=(10, 0))
+        tools_card = self._make_card(
+            right_col, title=self.tr("tools_title"), fill=tk.BOTH, expand=True, pady=(10, 0)
+        )
 
         snap_grid = tk.Frame(tools_card, bg=BG_CARD)
         snap_grid.pack(fill=tk.X)
@@ -1095,29 +1902,39 @@ class OscapVisualizerApp:
         snap_grid.columnconfigure(1, weight=1)
         snap_grid.columnconfigure(2, weight=1)
 
-        FlatButton(
-            snap_grid, text="⬆ Top Edge", bg=BG_ELEVATED, hover_bg="#334155", pady=4,
+        self.snap_btns = []
+        b_top = FlatButton(
+            snap_grid, text=self.tr("snap_top"), bg=BG_ELEVATED, hover_bg="#334155", pady=4,
             font=("Segoe UI", 8, "bold"), command=lambda: self._snap_edge("top")
-        ).grid(row=0, column=1, sticky="ew", pady=2)
-        FlatButton(
-            snap_grid, text="⬅ Left Edge", bg=BG_ELEVATED, hover_bg="#334155", pady=4,
+        )
+        b_top.grid(row=0, column=1, sticky="ew", pady=2)
+
+        b_left = FlatButton(
+            snap_grid, text=self.tr("snap_left"), bg=BG_ELEVATED, hover_bg="#334155", pady=4,
             font=("Segoe UI", 8, "bold"), command=lambda: self._snap_edge("left")
-        ).grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=2)
+        )
+        b_left.grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=2)
+
         tk.Label(
-            snap_grid, text="SNAP TO", fg=TEXT_MUTED, bg=BG_INPUT, font=("Consolas", 8, "bold"), pady=4
+            snap_grid, text=self.tr("snap_center"), fg=TEXT_MUTED, bg=BG_INPUT, font=("Consolas", 8, "bold"), pady=4
         ).grid(row=1, column=1, sticky="ew", padx=2, pady=2)
-        FlatButton(
-            snap_grid, text="➡ Right Edge", bg=BG_ELEVATED, hover_bg="#334155", pady=4,
+
+        b_right = FlatButton(
+            snap_grid, text=self.tr("snap_right"), bg=BG_ELEVATED, hover_bg="#334155", pady=4,
             font=("Segoe UI", 8, "bold"), command=lambda: self._snap_edge("right")
-        ).grid(row=1, column=2, sticky="ew", padx=(3, 0), pady=2)
-        FlatButton(
-            snap_grid, text="⬇ Bottom Edge", bg=BG_ELEVATED, hover_bg="#334155", pady=4,
+        )
+        b_right.grid(row=1, column=2, sticky="ew", padx=(3, 0), pady=2)
+
+        b_bot = FlatButton(
+            snap_grid, text=self.tr("snap_bottom"), bg=BG_ELEVATED, hover_bg="#334155", pady=4,
             font=("Segoe UI", 8, "bold"), command=lambda: self._snap_edge("bottom")
-        ).grid(row=2, column=1, sticky="ew", pady=2)
+        )
+        b_bot.grid(row=2, column=1, sticky="ew", pady=2)
+        self.snap_btns = [b_top, b_left, b_right, b_bot]
 
         FlatButton(
             tools_card,
-            text="🎨  Open 7-Step Color Calibration Studio",
+            text=self.tr("open_cal_btn"),
             bg="#6D28D9",
             hover_bg=ACCENT_PURPLE,
             pady=7,
@@ -1127,7 +1944,7 @@ class OscapVisualizerApp:
 
         self.save_btn = FlatButton(
             tools_card,
-            text="💾  Apply & Save Configuration",
+            text=self.tr("save_btn"),
             bg="#1D4ED8",
             hover_bg="#2563EB",
             pady=7,
@@ -1141,6 +1958,24 @@ class OscapVisualizerApp:
             row=row, column=0, sticky="w", pady=4
         )
         widget.grid(row=row, column=1, sticky="ew", pady=4, padx=(8, 0))
+
+    # --- Monitor Selection Callbacks ---
+
+    def _on_refresh_monitors_clicked(self):
+        self._refresh_monitors_data()
+        choices = [self._format_monitor_choice(m) for m in self.monitors]
+        self.monitor_combo["values"] = choices
+        cur_idx = min(max(0, int(self.config.get("monitor_idx", 0))), max(0, len(choices) - 1))
+        if choices:
+            self.monitor_var.set(choices[cur_idx])
+        self._redraw_canvas()
+
+    def _on_monitor_selected(self, _event=None):
+        sel_idx = self.monitor_combo.current()
+        if sel_idx >= 0 and sel_idx < len(self.monitors):
+            self.config["monitor_idx"] = int(self.monitors[sel_idx]["index"])
+            self.engine.push_config()
+            self._redraw_canvas()
 
     # --- Tuning & Preset Callbacks ---
 
@@ -1159,15 +1994,21 @@ class OscapVisualizerApp:
         try:
             val = int(float(raw))
         except ValueError:
-            val = self.config.get("target_fps", 165)
+            val = self.config.get("target_fps", 60)
         val = max(1, min(360, val))
         self.fps_var.set(str(val))
         self.config["target_fps"] = val
         self.engine.push_config()
-        save_config(self.config)
+        self._redraw_canvas()
+
+    def _on_order_changed(self):
+        if self.config["strips"] and 0 <= self.selected_idx < len(self.config["strips"]):
+            self.config["strips"][self.selected_idx]["color_order"] = self.order_var.get()
+            self.engine.push_config()
+            self._refresh_strip_list()
 
     def _on_reverse_toggled(self):
-        if self.config["strips"]:
+        if self.config["strips"] and 0 <= self.selected_idx < len(self.config["strips"]):
             self.config["strips"][self.selected_idx]["reversed"] = bool(self.rev_var.get())
             self.engine.push_config()
             self._redraw_canvas()
@@ -1185,7 +2026,6 @@ class OscapVisualizerApp:
         return round(max(-0.15, min(1.15, nx)), 3), round(max(-0.15, min(1.15, ny)), 3)
 
     def _compute_ambient_edge_hex(self) -> str:
-        """Blends active preview LED colors into a subtle ambient aura behind the monitor."""
         all_cols = [arr for arr in self.engine.latest_preview.values() if arr is not None and len(arr) > 0]
         if not all_cols or not (self.engine.sync_active or self.engine.test_override is not None):
             return "#1E1B4B"
@@ -1214,6 +2054,7 @@ class OscapVisualizerApp:
 
         # 3. Monitor Stand & Base
         mid_x = (self.mon_x0 + self.mon_x1) / 2
+        mid_y = (self.mon_y0 + self.mon_y1) / 2
         self.canvas.create_rectangle(
             mid_x - 22, self.mon_y1, mid_x + 22, self.mon_y1 + 36, fill="#1E293B", outline="#334155"
         )
@@ -1226,7 +2067,7 @@ class OscapVisualizerApp:
             outline="#475569",
         )
 
-        # 4. Primary Monitor Frame & Screen
+        # 4. Selected Display Frame & Actual Screen Resolution
         self.canvas.create_rectangle(
             self.mon_x0 - 4,
             self.mon_y0 - 4,
@@ -1245,20 +2086,46 @@ class OscapVisualizerApp:
             outline="#1E293B",
             width=1,
         )
+
+        mon_info = self._current_monitor_info()
+        disp_header = (
+            self.tr("primary_display")
+            if mon_info.get("is_primary")
+            else self.tr("display_n", n=mon_info["index"] + 1)
+        )
+        clean_mon_name = self._clean_monitor_name(mon_info)
+        if clean_mon_name:
+            disp_header = f"{disp_header}  •  {clean_mon_name}"
+
         self.canvas.create_text(
             mid_x,
-            (self.mon_y0 + self.mon_y1) / 2 - 8,
-            text="PRIMARY DISPLAY",
-            fill="#475569",
-            font=("Segoe UI", 12, "bold"),
+            mid_y - 12,
+            text=disp_header,
+            fill="#64748B",
+            font=("Segoe UI", 11, "bold"),
         )
         self.canvas.create_text(
             mid_x,
-            (self.mon_y0 + self.mon_y1) / 2 + 12,
-            text=f"DXGI GPU Capture • {self.config.get('target_fps', 165)} Hz Target",
-            fill="#334155",
-            font=("Consolas", 9),
+            mid_y + 10,
+            text=self.tr(
+                "fps_target_fmt",
+                w=mon_info["width"],
+                h=mon_info["height"],
+                fps=self.config.get("target_fps", 60),
+            ),
+            fill=ACCENT_CYAN if self.engine.sync_active else "#475569",
+            font=("Consolas", 10, "bold"),
         )
+
+        if not self.config["strips"]:
+            self.canvas.create_text(
+                mid_x,
+                mid_y + 38,
+                text=self.tr("empty_canvas_hint"),
+                fill=ACCENT_AMBER,
+                font=("Segoe UI", 9),
+            )
+            return
 
         # 5. Edge Sample Depth Capture Zones
         depth = self.config.get("sample_depth", 0.12)
@@ -1285,7 +2152,7 @@ class OscapVisualizerApp:
                     width=1,
                 )
 
-        # 6. LED Strips, Flow Arrows & Individual LED Nodes
+        # 6. LED Strips, Flow Arrows, Center Move Handle & Individual LED Nodes
         for idx, strip in enumerate(self.config["strips"]):
             x1, y1 = self._norm_to_canvas(strip["x1"], strip["y1"])
             x2, y2 = self._norm_to_canvas(strip["x2"], strip["y2"])
@@ -1302,20 +2169,20 @@ class OscapVisualizerApp:
                 capstyle=tk.ROUND,
             )
 
-            # Directional flow arrow (shows physical LED indexing order)
+            # Directional flow arrow
             rev = strip.get("reversed", False)
             ax0, ay0 = (x2, y2) if rev else (x1, y1)
             ax1, ay1 = (x1, y1) if rev else (x2, y2)
             dx, dy = ax1 - ax0, ay1 - ay0
             length = math.hypot(dx, dy)
+            mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
             if length > 30:
                 ux, uy = dx / length, dy / length
-                mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
                 self.canvas.create_line(
-                    mx - ux * 12,
-                    my - uy * 12,
-                    mx + ux * 12,
-                    my + uy * 12,
+                    mx - ux * 14,
+                    my - uy * 14,
+                    mx + ux * 14,
+                    my + uy * 14,
                     arrow=tk.LAST,
                     arrowshape=(7, 9, 4),
                     fill=TEXT_PRIMARY if is_sel else TEXT_SECONDARY,
@@ -1340,12 +2207,24 @@ class OscapVisualizerApp:
                     lx - 4.2, ly - 4.2, lx + 4.2, ly + 4.2, fill=fill_hex, outline="#090D14", width=1
                 )
 
+            # Center Move Handle (diamond grab indicator on selected strip)
+            if is_sel and length > 26:
+                self.canvas.create_polygon(
+                    mx, my - 7,
+                    mx + 7, my,
+                    mx, my + 7,
+                    mx - 7, my,
+                    fill=ACCENT_AMBER,
+                    outline=TEXT_PRIMARY,
+                    width=1.5,
+                )
+
             # Start (Green) & End (Red) Anchor Handles
             self.canvas.create_oval(x1 - 7, y1 - 7, x1 + 7, y1 + 7, fill=ACCENT_GREEN, outline=TEXT_PRIMARY, width=1.5)
             self.canvas.create_oval(x2 - 7, y2 - 7, x2 + 7, y2 + 7, fill=ACCENT_RED, outline=TEXT_PRIMARY, width=1.5)
 
             # Strip Badge Label
-            lbl_x, lbl_y = (x1 + x2) / 2, (y1 + y2) / 2 - 16
+            lbl_x, lbl_y = mx, my - 18
             self.canvas.create_text(
                 lbl_x,
                 lbl_y,
@@ -1354,55 +2233,121 @@ class OscapVisualizerApp:
                 font=("Segoe UI", 8, "bold"),
             )
 
-        # 7. Floating Coordinate HUD while dragging a handle
+        # 7. Floating Coordinate HUD while dragging a handle or moving a whole strip
         if self.dragging:
-            idx, pt = self.dragging
-            s = self.config["strips"][idx]
-            nx, ny = (s["x1"], s["y1"]) if pt == "p1" else (s["x2"], s["y2"])
-            cx, cy = self._norm_to_canvas(nx, ny)
-            self.canvas.create_rectangle(
-                cx + 12, cy - 22, cx + 114, cy - 4, fill=BG_CARD, outline=ACCENT_CYAN
-            )
-            self.canvas.create_text(
-                cx + 63,
-                cy - 13,
-                text=f"({nx:.2f}, {ny:.2f})",
-                fill=ACCENT_CYAN,
-                font=("Consolas", 8, "bold"),
-            )
+            idx = self.dragging[0]
+            mode = self.dragging[1]
+            if 0 <= idx < len(self.config["strips"]):
+                s = self.config["strips"][idx]
+                if mode in ("p1", "p2"):
+                    nx, ny = (s["x1"], s["y1"]) if mode == "p1" else (s["x2"], s["y2"])
+                    cx, cy = self._norm_to_canvas(nx, ny)
+                    hud_txt = f"({nx:.2f}, {ny:.2f})"
+                    box_w = 102
+                else:
+                    nx = (s["x1"] + s["x2"]) * 0.5
+                    ny = (s["y1"] + s["y2"]) * 0.5
+                    cx, cy = self._norm_to_canvas(nx, ny)
+                    hud_txt = f"({s['x1']:.2f},{s['y1']:.2f})→({s['x2']:.2f},{s['y2']:.2f})"
+                    box_w = 176
+                self.canvas.create_rectangle(
+                    cx + 12, cy - 22, cx + 12 + box_w, cy - 4, fill=BG_CARD, outline=ACCENT_CYAN
+                )
+                self.canvas.create_text(
+                    cx + 12 + box_w / 2,
+                    cy - 13,
+                    text=hud_txt,
+                    fill=ACCENT_CYAN,
+                    font=("Consolas", 8, "bold"),
+                )
+
+    def _select_strip_index(self, idx: int):
+        self.selected_idx = idx
+        self.strip_listbox.selection_clear(0, tk.END)
+        self.strip_listbox.select_set(idx)
+        self._load_strip_to_form()
+        self._redraw_canvas()
 
     def _on_canvas_click(self, event):
-        for idx, strip in enumerate(self.config["strips"]):
+        if not self.config["strips"]:
+            return
+
+        # Prioritize currently selected strip handles first so overlapping corners are easy to grab
+        order = list(range(len(self.config["strips"])))
+        if 0 <= self.selected_idx < len(order):
+            order.remove(self.selected_idx)
+            order.insert(0, self.selected_idx)
+
+        # 1. Check Start (p1) & End (p2) endpoint handles
+        for idx in order:
+            strip = self.config["strips"][idx]
             x1, y1 = self._norm_to_canvas(strip["x1"], strip["y1"])
             x2, y2 = self._norm_to_canvas(strip["x2"], strip["y2"])
-            if abs(event.x - x1) < 13 and abs(event.y - y1) < 13:
-                self.selected_idx = idx
+            if math.hypot(event.x - x1, event.y - y1) <= 13:
                 self.dragging = (idx, "p1")
-                self.strip_listbox.selection_clear(0, tk.END)
-                self.strip_listbox.select_set(idx)
-                self._load_strip_to_form()
-                self._redraw_canvas()
+                self._select_strip_index(idx)
                 return
-            if abs(event.x - x2) < 13 and abs(event.y - y2) < 13:
-                self.selected_idx = idx
+            if math.hypot(event.x - x2, event.y - y2) <= 13:
                 self.dragging = (idx, "p2")
-                self.strip_listbox.selection_clear(0, tk.END)
-                self.strip_listbox.select_set(idx)
-                self._load_strip_to_form()
-                self._redraw_canvas()
+                self._select_strip_index(idx)
+                return
+
+        # 2. Check strip middle/body segment for whole-strip translation
+        for idx in order:
+            strip = self.config["strips"][idx]
+            x1, y1 = self._norm_to_canvas(strip["x1"], strip["y1"])
+            x2, y2 = self._norm_to_canvas(strip["x2"], strip["y2"])
+            if point_to_segment_dist(event.x, event.y, x1, y1, x2, y2) <= 14:
+                start_nx = (event.x - self.mon_x0) / (self.mon_x1 - self.mon_x0)
+                start_ny = (event.y - self.mon_y0) / (self.mon_y1 - self.mon_y0)
+                self.dragging = (
+                    idx,
+                    "move",
+                    start_nx,
+                    start_ny,
+                    float(strip["x1"]),
+                    float(strip["y1"]),
+                    float(strip["x2"]),
+                    float(strip["y2"]),
+                )
+                self._select_strip_index(idx)
                 return
 
     def _on_canvas_drag(self, event):
         if not self.dragging:
             return
-        idx, pt = self.dragging
-        nx, ny = self._canvas_to_norm(event.x, event.y)
-        if pt == "p1":
-            self.config["strips"][idx]["x1"] = nx
-            self.config["strips"][idx]["y1"] = ny
-        else:
-            self.config["strips"][idx]["x2"] = nx
-            self.config["strips"][idx]["y2"] = ny
+        idx = self.dragging[0]
+        mode = self.dragging[1]
+        if idx < 0 or idx >= len(self.config["strips"]):
+            return
+
+        strip = self.config["strips"][idx]
+        if mode == "p1":
+            nx, ny = self._canvas_to_norm(event.x, event.y)
+            strip["x1"], strip["y1"] = nx, ny
+        elif mode == "p2":
+            nx, ny = self._canvas_to_norm(event.x, event.y)
+            strip["x2"], strip["y2"] = nx, ny
+        elif mode == "move":
+            _, _, start_nx, start_ny, ox1, oy1, ox2, oy2 = self.dragging
+            cur_nx = (event.x - self.mon_x0) / (self.mon_x1 - self.mon_x0)
+            cur_ny = (event.y - self.mon_y0) / (self.mon_y1 - self.mon_y0)
+            dx = cur_nx - start_nx
+            dy = cur_ny - start_ny
+
+            # Clamp translation symmetrically so strip preserves its exact length and angle
+            min_dx = -0.15 - min(ox1, ox2)
+            max_dx = 1.15 - max(ox1, ox2)
+            min_dy = -0.15 - min(oy1, oy2)
+            max_dy = 1.15 - max(oy1, oy2)
+            dx = max(min_dx, min(max_dx, dx))
+            dy = max(min_dy, min(max_dy, dy))
+
+            strip["x1"] = round(ox1 + dx, 3)
+            strip["y1"] = round(oy1 + dy, 3)
+            strip["x2"] = round(ox2 + dx, 3)
+            strip["y2"] = round(oy2 + dy, 3)
+
         self.engine.push_config()
         self._redraw_canvas()
 
@@ -1414,7 +2359,7 @@ class OscapVisualizerApp:
             self._redraw_canvas()
 
     def _snap_edge(self, edge: str):
-        if not self.config["strips"]:
+        if not self.config["strips"] or self.selected_idx >= len(self.config["strips"]):
             return
         s = self.config["strips"][self.selected_idx]
         if edge == "top":
@@ -1429,7 +2374,24 @@ class OscapVisualizerApp:
         self._redraw_canvas()
         save_config(self.config)
 
-    # --- Zone Management ---
+    # --- Zone Management & Empty State Handling ---
+
+    def _set_inspector_enabled(self, enabled: bool):
+        st = tk.NORMAL if enabled else tk.DISABLED
+        for w in (
+            self.name_entry,
+            self.bus_spin,
+            self.start_spin,
+            self.end_spin,
+            self.detect_order_btn,
+            self.rev_check,
+            self.dup_btn,
+            self.del_btn,
+        ):
+            w.config(state=st)
+        self.order_combo.config(state="readonly" if enabled else tk.DISABLED)
+        for sb in self.snap_btns:
+            sb.config(state=st)
 
     def _refresh_strip_list(self):
         self.strip_listbox.delete(0, tk.END)
@@ -1440,7 +2402,12 @@ class OscapVisualizerApp:
                 f"  {s['name']}   |   Bus {s['bus_id']} • LED {s['start_led']}–{s['end_led']} ({count}) • {s.get('color_order', 'RGB')}",
             )
         if self.config["strips"]:
+            self.selected_idx = max(0, min(self.selected_idx, len(self.config["strips"]) - 1))
             self.strip_listbox.select_set(self.selected_idx)
+            self._set_inspector_enabled(True)
+        else:
+            self.selected_idx = 0
+            self._set_inspector_enabled(False)
 
     def _on_select_strip(self, _event):
         sel = self.strip_listbox.curselection()
@@ -1450,54 +2417,67 @@ class OscapVisualizerApp:
             self._redraw_canvas()
 
     def _load_strip_to_form(self):
-        if not self.config["strips"]:
+        if not self.config["strips"] or self.selected_idx >= len(self.config["strips"]):
+            self.name_var.set("")
+            self.bus_var.set(0)
+            self.start_led_var.set(0)
+            self.end_led_var.set(0)
+            self.order_var.set("RGB")
+            self.rev_var.set(False)
+            self._set_inspector_enabled(False)
             return
+
+        self._set_inspector_enabled(True)
         s = self.config["strips"][self.selected_idx]
         self.name_var.set(s["name"])
-        self.bus_var.set(s["bus_id"])
-        self.start_led_var.set(s["start_led"])
-        self.end_led_var.set(s["end_led"])
+        self.bus_var.set(max(0, min(3, int(s.get("bus_id", 0)))))
+        self.start_led_var.set(int(s.get("start_led", 0)))
+        self.end_led_var.set(int(s.get("end_led", 0)))
         self.order_var.set(s.get("color_order", "RGB"))
-        self.rev_var.set(s.get("reversed", False))
+        self.rev_var.set(bool(s.get("reversed", False)))
 
-    def _apply_and_save(self):
+    def _sync_current_form_to_config(self):
         self._apply_fps_lock()
-        self.config["com_port"] = self.com_var.get().strip()
-        if self.config["strips"]:
+        self.config["com_port"] = self.com_var.get().strip() or "AUTO"
+        if self.config["strips"] and 0 <= self.selected_idx < len(self.config["strips"]):
             s = self.config["strips"][self.selected_idx]
-            s["name"] = self.name_var.get()
-            s["bus_id"] = int(self.bus_var.get())
-            s["start_led"] = int(self.start_led_var.get())
-            s["end_led"] = int(self.end_led_var.get())
+            s["name"] = self.name_var.get().strip() or self.tr("zone_default_name", n=self.selected_idx + 1)
+            s["bus_id"] = max(0, min(3, int(self.bus_var.get())))
+            s["start_led"] = max(0, min(MAX_LEDS_PER_BUS - 1, int(self.start_led_var.get())))
+            s["end_led"] = max(0, min(MAX_LEDS_PER_BUS - 1, int(self.end_led_var.get())))
             s["color_order"] = self.order_var.get()
             s["reversed"] = bool(self.rev_var.get())
+
+    def _apply_and_save(self):
+        self._sync_current_form_to_config()
         self.engine.push_config()
         save_config(self.config)
         self._refresh_strip_list()
         self._redraw_canvas()
 
-        # Visual confirmation on Save button
-        self.save_btn.config(text="✔  Configuration Saved")
+        self.save_btn.config(text=self.tr("saved_btn"))
         self.save_btn.set_colors("#059669", ACCENT_GREEN)
         self.root.after(1400, self._reset_save_btn)
 
     def _reset_save_btn(self):
-        self.save_btn.config(text="💾  Apply & Save Configuration")
-        self.save_btn.set_colors("#1D4ED8", "#2563EB")
+        if self.save_btn.winfo_exists():
+            self.save_btn.config(text=self.tr("save_btn"))
+            self.save_btn.set_colors("#1D4ED8", "#2563EB")
 
-    def _add_strip(self):
+    def _add_strip(self, bus_id: int = 0, start_led: int = 0, end_led: int = 29):
+        new_num = len(self.config["strips"]) + 1
         self.config["strips"].append(
             {
-                "name": f"Zone {len(self.config['strips']) + 1}",
-                "bus_id": 0,
-                "start_led": 0,
-                "end_led": 9,
+                "name": self.tr("zone_default_name", n=new_num),
+                "bus_id": max(0, min(3, int(bus_id))),
+                "start_led": max(0, min(MAX_LEDS_PER_BUS - 1, int(start_led))),
+                "end_led": max(0, min(MAX_LEDS_PER_BUS - 1, int(end_led))),
                 "color_order": "RGB",
                 "reversed": False,
-                "x1": 0.2,
-                "y1": 0.5,
-                "x2": 0.8,
-                "y2": 0.5,
+                "x1": 0.15,
+                "y1": 0.04,
+                "x2": 0.85,
+                "y2": 0.04,
             }
         )
         self.selected_idx = len(self.config["strips"]) - 1
@@ -1510,8 +2490,9 @@ class OscapVisualizerApp:
     def _duplicate_strip(self):
         if not self.config["strips"]:
             return
+        self._sync_current_form_to_config()
         src = self.config["strips"][self.selected_idx].copy()
-        src["name"] = f"{src['name']} (Copy)"
+        src["name"] = f"{src['name']} {self.tr('copy_suffix')}"
         src["y1"] = min(1.0, round(src["y1"] + 0.08, 3))
         src["y2"] = min(1.0, round(src["y2"] + 0.08, 3))
         self.config["strips"].append(src)
@@ -1523,78 +2504,111 @@ class OscapVisualizerApp:
         save_config(self.config)
 
     def _delete_strip(self):
-        if len(self.config["strips"]) <= 1:
-            messagebox.showinfo("OSCAP", "At least one LED zone must remain active.")
+        if not self.config["strips"]:
             return
         self.config["strips"].pop(self.selected_idx)
-        self.selected_idx = max(0, self.selected_idx - 1)
+        self.selected_idx = max(0, min(self.selected_idx, len(self.config["strips"]) - 1))
         self.engine.push_config()
         self._refresh_strip_list()
         self._load_strip_to_form()
         self._redraw_canvas()
         save_config(self.config)
 
-    # --- Connection & Sync Controls ---
+    # --- Async Non-Blocking Connection, Scan & Background Service Controls ---
 
     def _auto_connect_startup(self):
-        stop_background_daemon()
         if self.engine._dll is None and self.engine.dll_load_error:
             messagebox.showwarning(
-                "OSCAP C++ Backend Niet Geladen",
-                "OSCAP draait nu in Python Fallback modus (geen live screen capture).\n\n"
-                f"{self.engine.dll_load_error}",
+                self.tr("cpp_not_loaded_title"),
+                self.tr("cpp_not_loaded_msg", err=self.engine.dll_load_error),
+                parent=self.root,
             )
-        if not self.engine.connect(self.com_var.get()):
-            self.engine.connect("AUTO")
+
+        if self._connect_busy:
+            return
+        self._connect_busy = True
+        desired_port = self.com_var.get()
+
+        def _worker():
+            try:
+                stop_background_daemon()
+                if not self.engine.connect(desired_port):
+                    self.engine.connect("AUTO")
+            finally:
+                self._connect_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _switch_to_background_service(self):
         self._apply_and_save()
-        if sys.platform != "win32":
-            messagebox.showinfo(
-                "OSCAP Background Mode (Linux)",
-                "De Windows System-Tray service (oscap_daemon.exe) is alleen voor Windows.\n\n"
-                "Op Linux kun je de standalone C++ CLI runner headless draaien via:\n"
-                "./cpp-backend/build/oscap_cli AUTO 165",
-            )
-            return
+        target_fps = int(self.config.get("target_fps", 60))
         self.engine.destroy()
-        if start_background_daemon():
+        if start_background_daemon(target_fps=target_fps):
             self.root.destroy()
         else:
+            err_key = "bg_err_win" if sys.platform == "win32" else "bg_err_linux"
             messagebox.showwarning(
-                "OSCAP Background Service",
-                "oscap_daemon.exe niet gevonden. Draai eerst cpp-backend\\loop\\build.bat.",
+                self.tr("bg_err_title"),
+                self.tr(err_key),
+                parent=self.root,
             )
 
     def _auto_detect_port(self):
-        self.status_pill.config(text="  ● Scanning Ports...  ", fg=ACCENT_AMBER)
-        self.root.update_idletasks()
-        self.port_combo["values"] = ["AUTO"] + list_candidate_ports()
-        if self.engine.connect("AUTO"):
-            self.com_var.set(self.config["com_port"])
-            save_config(self.config)
-        else:
-            messagebox.showwarning(
-                "OSCAP Auto-Discovery",
-                "No OSCAP controller detected. Check USB cable and firmware.",
-            )
+        if self._connect_busy:
+            return
+        self._connect_busy = True
+        self.scan_btn.config(state=tk.DISABLED)
+        self.status_pill.config(text=self.tr("status_scanning"), fg=ACCENT_AMBER)
+
+        def _worker():
+            ports = list_candidate_ports()
+            ok = self.engine.connect("AUTO")
+
+            def _finish():
+                self._connect_busy = False
+                if self.scan_btn.winfo_exists():
+                    self.scan_btn.config(state=tk.NORMAL)
+                if self.port_combo.winfo_exists():
+                    self.port_combo["values"] = ["AUTO"] + ports
+                if ok:
+                    self.com_var.set(self.config["com_port"])
+                    save_config(self.config)
+                else:
+                    messagebox.showwarning(
+                        self.tr("auto_disc_title"),
+                        self.tr("auto_disc_fail"),
+                        parent=self.root,
+                    )
+
+            self.root.after(0, _finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _toggle_engine(self):
         if self.engine._dll is None:
             messagebox.showerror(
-                "C++ Capture Backend Vereist",
-                "De native C++ library (liboscap_core.so / oscap_core.dll) is niet geladen.\n\n"
-                f"{self.engine.dll_load_error}",
+                self.tr("cpp_req_title"),
+                self.tr("cpp_req_msg", err=self.engine.dll_load_error),
+                parent=self.root,
             )
             return
+
         self._apply_and_save()
         if not self.engine.sync_active:
+            if not self.config["strips"]:
+                messagebox.showinfo(
+                    self.tr("no_zones_title"),
+                    self.tr("no_zones_msg"),
+                    parent=self.root,
+                )
+                return
             if not self.engine.connected:
                 if not self.engine.connect(self.com_var.get()):
                     if not self.engine.connect("AUTO"):
                         messagebox.showerror(
-                            "Connection Failed",
-                            "Could not connect to OSCAP controller. Try Scan.",
+                            self.tr("conn_failed_title"),
+                            self.tr("conn_failed_msg"),
+                            parent=self.root,
                         )
                         return
             self.engine.start_sync()
@@ -1603,105 +2617,168 @@ class OscapVisualizerApp:
 
     def _handle_engine_sync_changed(self, active: bool):
         def _update():
+            if not self.start_btn.winfo_exists():
+                return
             if active:
-                self.start_btn.config(text="⏹  Stop Live Sync")
+                self.start_btn.config(text=self.tr("stop_sync"))
                 self.start_btn.set_colors("#DC2626", ACCENT_RED)
                 self.status_pill.config(
-                    text=f"  ● {self.config['com_port']} • Live Sync Active  ",
+                    text=self.tr("status_active", port=self.config.get("com_port", "AUTO")),
                     fg=ACCENT_CYAN,
                 )
             else:
-                self.start_btn.config(text="▶  Start Live Sync")
+                self.start_btn.config(text=self.tr("start_sync"))
                 self.start_btn.set_colors("#059669", ACCENT_GREEN)
                 if self.engine.connected:
                     self.status_pill.config(
-                        text=f"  ● {self.config['com_port']} • Ready  ",
+                        text=self.tr("status_ready", port=self.config.get("com_port", "AUTO")),
                         fg=ACCENT_GREEN,
                     )
+            self._redraw_canvas()
 
         self.root.after(0, _update)
 
     def _handle_engine_conn_changed(self, connected: bool, port: str):
         def _update():
+            if not self.status_pill.winfo_exists():
+                return
             if connected:
                 self.com_var.set(port)
-                self.status_pill.config(text=f"  ● {port} • Ready  ", fg=ACCENT_GREEN)
+                self.status_pill.config(text=self.tr("status_ready", port=port), fg=ACCENT_GREEN)
             else:
-                self.start_btn.config(text="▶  Start Live Sync")
+                self.start_btn.config(text=self.tr("start_sync"))
                 self.start_btn.set_colors("#059669", ACCENT_GREEN)
-                self.status_pill.config(text="  ● Disconnected  ", fg=ACCENT_RED)
+                self.status_pill.config(text=self.tr("status_disconnected"), fg=ACCENT_RED)
 
         self.root.after(0, _update)
 
-    # --- Wizards ---
+    # --- Wizards & LED Zone Finder ---
 
     def _ensure_connected_for_wizard(self) -> bool:
-        self._apply_and_save()
+        self._sync_current_form_to_config()
         if not self.engine.connected:
             if not self.engine.connect(self.com_var.get()):
-                messagebox.showerror(
-                    "Controller Required",
-                    "Connect to the OSCAP controller first before running a test.",
-                )
-                return False
+                if not self.engine.connect("AUTO"):
+                    messagebox.showerror(
+                        self.tr("ctrl_req_title"),
+                        self.tr("ctrl_req_msg"),
+                        parent=self.root,
+                    )
+                    return False
         return True
 
+    def _open_led_zone_finder(self):
+        if not self._ensure_connected_for_wizard():
+            return
+
+        has_sel = bool(self.config["strips"]) and (0 <= self.selected_idx < len(self.config["strips"]))
+        if has_sel:
+            s = self.config["strips"][self.selected_idx]
+            init_bus = s.get("bus_id", 0)
+            init_start = min(s.get("start_led", 0), s.get("end_led", 0))
+            init_end = max(s.get("start_led", 0), s.get("end_led", 0))
+            c_order = s.get("color_order", "RGB")
+        else:
+            init_bus, init_start, init_end, c_order = 0, 0, 29, "RGB"
+
+        def _apply_to_current(bus_id: int, start_led: int, end_led: int):
+            if self.config["strips"] and 0 <= self.selected_idx < len(self.config["strips"]):
+                st = self.config["strips"][self.selected_idx]
+                st["bus_id"] = bus_id
+                st["start_led"] = start_led
+                st["end_led"] = end_led
+                self._load_strip_to_form()
+                self._apply_and_save()
+
+        def _create_new(bus_id: int, start_led: int, end_led: int):
+            self._add_strip(bus_id=bus_id, start_led=start_led, end_led=end_led)
+
+        LedZoneFinderDialog(
+            self.root,
+            self.engine,
+            lang=self.lang,
+            initial_bus=init_bus,
+            initial_start=init_start,
+            initial_end=init_end,
+            color_order=c_order,
+            has_selected_zone=has_sel,
+            on_apply_selected=_apply_to_current,
+            on_create_zone=_create_new,
+        )
+
     def _open_color_order_wizard(self):
-        if not self.config["strips"] or not self._ensure_connected_for_wizard():
+        if not self.config["strips"]:
+            messagebox.showinfo(self.tr("no_zones_title"), self.tr("no_zones_msg"), parent=self.root)
+            return
+        if not self._ensure_connected_for_wizard():
             return
         strip = self.config["strips"][self.selected_idx]
 
         def _on_detected(order_str: str):
             self.order_var.set(order_str)
             self._apply_and_save()
-            messagebox.showinfo("Color Order Saved", f"Detected color order: {order_str}")
+            self.root.lift()
+            messagebox.showinfo(
+                self.tr("order_saved_title"),
+                self.tr("order_saved_msg", order=order_str),
+                parent=self.root,
+            )
 
-        ColorOrderWizard(self.root, self.engine, strip, _on_detected)
+        ColorOrderWizard(self.root, self.engine, strip, self.lang, _on_detected)
 
     def _open_calibration_wizard(self):
-        if not self.config["strips"] or not self._ensure_connected_for_wizard():
+        if not self.config["strips"]:
+            messagebox.showinfo(self.tr("no_zones_title"), self.tr("no_zones_msg"), parent=self.root)
+            return
+        if not self._ensure_connected_for_wizard():
             return
         strip = self.config["strips"][self.selected_idx]
 
         def _on_saved():
             self.engine.push_config()
             save_config(self.config)
+            self.root.lift()
             messagebox.showinfo(
-                "Calibration Saved", "Color profile saved to oscap_config.json."
+                self.tr("cal_saved_title"),
+                self.tr("cal_saved_msg"),
+                parent=self.root,
             )
 
-        ColorCalibrationWizard(self.root, self.engine, self.config, strip, _on_saved)
+        ColorCalibrationWizard(self.root, self.engine, self.config, strip, self.lang, _on_saved)
 
     # --- UI Telemetry & Preview Loop (~30 FPS) ---
 
     def _update_preview_loop(self):
         self.engine.poll_state()
-        pill_txt = f"  ⚡ {self.engine.backend_name}  "
-        if self.engine_pill.cget("text") != pill_txt:
-            self.engine_pill.config(
-                text=pill_txt,
-                fg=ACCENT_GREEN if "C++" in self.engine.backend_name else ACCENT_AMBER,
+        if self.engine_pill.winfo_exists():
+            pill_txt = f"  ⚡ {self.engine.backend_name}  "
+            if self.engine_pill.cget("text") != pill_txt:
+                self.engine_pill.config(
+                    text=pill_txt,
+                    fg=ACCENT_GREEN if "C++" in self.engine.backend_name else ACCENT_AMBER,
+                )
+
+        target = self.config.get("target_fps", 60)
+        if self.fps_lbl.winfo_exists():
+            if self.engine.sync_active:
+                actual = self.engine.current_fps
+                color = ACCENT_GREEN if actual >= (target * 0.85) else ACCENT_AMBER
+                self.fps_lbl.config(text=f"FPS: {actual:5.1f} / {target}", fg=color)
+            else:
+                self.fps_lbl.config(text=self.tr("fps_idle", target=target), fg=TEXT_MUTED)
+
+        if self.hw_lbl.winfo_exists():
+            t = self.engine.telemetry
+            self.hw_lbl.config(
+                text=(
+                    f"CPU: {t.cpu_percent:4.2f}%  |  "
+                    f"RAM: {t.ram_mb:4.1f} MB  |  "
+                    f"Frame: {t.frame_time_ms:4.2f} ms  |  "
+                    f"USB: {t.usb_kbps:5.1f} KB/s"
+                )
             )
 
-        target = self.config.get("target_fps", 165)
-        if self.engine.sync_active:
-            actual = self.engine.current_fps
-            color = ACCENT_GREEN if actual >= (target * 0.85) else ACCENT_AMBER
-            self.fps_lbl.config(text=f"FPS: {actual:5.1f} / {target}", fg=color)
-        else:
-            self.fps_lbl.config(text=f"FPS:   0.0 / {target} (Idle)", fg=TEXT_MUTED)
-
-        t = self.engine.telemetry
-        self.hw_lbl.config(
-            text=(
-                f"CPU: {t.cpu_percent:4.2f}%  |  "
-                f"RAM: {t.ram_mb:4.1f} MB  |  "
-                f"Frame: {t.frame_time_ms:4.2f} ms  |  "
-                f"USB: {t.usb_kbps:5.1f} KB/s"
-            )
-        )
-
-        if self.engine.sync_active or self.engine.test_override is not None:
+        if self.canvas.winfo_exists() and (self.engine.sync_active or self.engine.test_override is not None):
             self._redraw_canvas()
 
         self.root.after(33, self._update_preview_loop)

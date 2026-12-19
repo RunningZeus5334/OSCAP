@@ -208,6 +208,8 @@ bool load_and_apply_config() {
 
     if (!strips.empty()) {
         oscap_set_strips(g_engine, strips.data(), static_cast<int32_t>(strips.size()));
+    } else {
+        oscap_set_strips(g_engine, nullptr, 0);
     }
 
     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -320,6 +322,12 @@ void show_tray_menu() {
 }
 
 void launch_studio_editor() {
+    // Release serial port FIRST before launching Studio so Studio connects instantly without waiting
+    if (g_engine) {
+        oscap_stop_sync(g_engine);
+        oscap_disconnect(g_engine);
+    }
+
     // Prefer local .venv pythonw/python if present, else system python
     std::string venv_pyw = g_exe_dir + "\\.venv\\Scripts\\pythonw.exe";
     std::string venv_py = g_exe_dir + "\\.venv\\Scripts\\python.exe";
@@ -333,7 +341,9 @@ void launch_studio_editor() {
     }
 
     ShellExecuteA(nullptr, "open", interpreter, script.c_str(), g_exe_dir.c_str(), SW_SHOWNORMAL);
-    // Studio Editor will signal g_stop_event to take over the serial port cleanly
+    if (g_hwnd) {
+        DestroyWindow(g_hwnd);
+    }
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -469,10 +479,29 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int) {
     update_tray_tooltip();
     SetTimer(g_hwnd, kTimerPollId, 500, nullptr);
 
-    MSG msg{};
-    while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageA(&msg);
+    bool running = true;
+    while (running) {
+        DWORD wait_res = g_stop_event
+            ? MsgWaitForMultipleObjects(1, &g_stop_event, FALSE, INFINITE, QS_ALLINPUT)
+            : (WAIT_OBJECT_0 + 1);
+
+        if (g_stop_event && wait_res == WAIT_OBJECT_0) {
+            if (g_hwnd) {
+                DestroyWindow(g_hwnd);
+            }
+            running = false;
+            break;
+        }
+
+        MSG msg{};
+        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
     }
 
     Shell_NotifyIconA(NIM_DELETE, &nid);

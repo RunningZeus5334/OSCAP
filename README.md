@@ -45,8 +45,8 @@ Whether you want to build it on a breadboard or order custom PCBs and 3D-print t
   Release of the screen-capture and color-sampling engine, including system requirement benchmarks.
 * **v0.55 — New Engine & Engine Optimization (Completed)**
   Release of a new C++ engine that runs on minimal hardware and directly interacts with DXGI
-* **v0.6 — Linux Support**
-  Porting the capture engine to Linux (target display server architecture—X11/Wayland—to be determined).
+* **v0.6 — Linux Support (Completed)**
+  Porting the capture engine to Linux with auto detect for X11 or Wayland.
 * **v0.8 — Foolproof Hardware & 3D Enclosure (`/hardware`)**
   Publication of the complete custom PCB design (Gerber files) and 3D-printable enclosure models.
 * **v0.9 - Testing Plug & Play software on different hardware and user friendliness**

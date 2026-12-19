@@ -2,12 +2,21 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 enum class CaptureStatus {
     NewFrame,
     NoNewFrame,
     Error
+};
+
+struct PlatformMonitorInfo {
+    int index = 0;
+    int width = 1920;
+    int height = 1080;
+    bool is_primary = false;
+    std::string name;
 };
 
 class IScreenCapturer {
@@ -27,5 +36,6 @@ public:
     virtual const char* backend_name() const = 0;
 };
 
-// Factory implemented per platform (Windows: D3D11 DXGI, Linux: Wayland/PipeWire or X11/XShm)
+// Factory & display enumeration implemented per platform
 std::unique_ptr<IScreenCapturer> create_platform_capturer();
+std::vector<PlatformMonitorInfo> enumerate_platform_monitors();

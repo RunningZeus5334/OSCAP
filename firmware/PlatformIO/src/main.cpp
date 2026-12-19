@@ -28,21 +28,36 @@ enum ControllerState {
   STATE_ACTIVE        = 2  // White @ 50% brightness
 };
 
-// Board-specific LED bus assignments (3 independent hardware buses)
+// Board-specific LED bus assignments (4 independent hardware buses matching OSCAP-Box PCB)
 #if defined(ESP32)
-  #define PIN_BUS_0 16
-  #define PIN_BUS_1 17
-  #define PIN_BUS_2 18
-  NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt0Ws2812xMethod> strip0(MAX_LEDS_PER_BUS, PIN_BUS_0);
-  NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt1Ws2812xMethod> strip1(MAX_LEDS_PER_BUS, PIN_BUS_1);
-  NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt2Ws2812xMethod> strip2(MAX_LEDS_PER_BUS, PIN_BUS_2);
+  #if defined(CONFIG_IDF_TARGET_ESP32C3)
+    #define PIN_BUS_0 0
+    #define PIN_BUS_1 1
+    #define PIN_BUS_2 2
+    #define PIN_BUS_3 3
+    NeoPixelBus<NeoGrbFeature, NeoWs2812xMethod> strip0(MAX_LEDS_PER_BUS, PIN_BUS_0);
+    NeoPixelBus<NeoGrbFeature, NeoWs2812xMethod> strip1(MAX_LEDS_PER_BUS, PIN_BUS_1);
+    NeoPixelBus<NeoGrbFeature, NeoWs2812xMethod> strip2(MAX_LEDS_PER_BUS, PIN_BUS_2);
+    NeoPixelBus<NeoGrbFeature, NeoWs2812xMethod> strip3(MAX_LEDS_PER_BUS, PIN_BUS_3);
+  #else
+    #define PIN_BUS_0 16
+    #define PIN_BUS_1 17
+    #define PIN_BUS_2 18
+    #define PIN_BUS_3 19
+    NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt0Ws2812xMethod> strip0(MAX_LEDS_PER_BUS, PIN_BUS_0);
+    NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt1Ws2812xMethod> strip1(MAX_LEDS_PER_BUS, PIN_BUS_1);
+    NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt2Ws2812xMethod> strip2(MAX_LEDS_PER_BUS, PIN_BUS_2);
+    NeoPixelBus<NeoGrbFeature, NeoEsp32Rmt3Ws2812xMethod> strip3(MAX_LEDS_PER_BUS, PIN_BUS_3);
+  #endif
 #elif defined(ARDUINO_ARCH_RP2040)
   #define PIN_BUS_0 2
   #define PIN_BUS_1 3
   #define PIN_BUS_2 4
+  #define PIN_BUS_3 5
   NeoPixelBus<NeoGrbFeature, Rp2040x4Pio0Ws2812xMethod> strip0(MAX_LEDS_PER_BUS, PIN_BUS_0);
   NeoPixelBus<NeoGrbFeature, Rp2040x4Pio1Ws2812xMethod> strip1(MAX_LEDS_PER_BUS, PIN_BUS_1);
-  NeoPixelBus<NeoGrbFeature, NeoWs2812xMethod> strip2(MAX_LEDS_PER_BUS, PIN_BUS_2);
+  NeoPixelBus<NeoGrbFeature, Rp2040x4Pio0Ws2812xMethod> strip2(MAX_LEDS_PER_BUS, PIN_BUS_2);
+  NeoPixelBus<NeoGrbFeature, Rp2040x4Pio1Ws2812xMethod> strip3(MAX_LEDS_PER_BUS, PIN_BUS_3);
 #endif
 
 uint8_t buffer[MAX_LEDS_PER_BUS * 3];
@@ -86,9 +101,11 @@ void clearAllStrips() {
   strip0.ClearTo(RgbColor(0, 0, 0));
   strip1.ClearTo(RgbColor(0, 0, 0));
   strip2.ClearTo(RgbColor(0, 0, 0));
+  strip3.ClearTo(RgbColor(0, 0, 0));
   strip0.Show();
   strip1.Show();
   strip2.Show();
+  strip3.Show();
   isCleared = true;
 }
 
@@ -142,6 +159,7 @@ void setup() {
   strip0.Begin();
   strip1.Begin();
   strip2.Begin();
+  strip3.Begin();
   clearAllStrips();
 }
 
@@ -200,19 +218,21 @@ void loop() {
         updateStatusLed(STATE_READY);
       }
     }
-    // 4. LED Pixel Data for Bus 0..2
-    else if (cmdOrBus <= 2) {
+    // 4. LED Pixel Data for Bus 0..3
+    else if (cmdOrBus <= 3) {
       uint16_t numLeds = payloadLen / 3;
       for (uint16_t i = 0; i < numLeds; i++) {
         RgbColor color(buffer[i * 3], buffer[i * 3 + 1], buffer[i * 3 + 2]);
         if (cmdOrBus == 0) strip0.SetPixelColor(i, color);
         else if (cmdOrBus == 1) strip1.SetPixelColor(i, color);
         else if (cmdOrBus == 2) strip2.SetPixelColor(i, color);
+        else if (cmdOrBus == 3) strip3.SetPixelColor(i, color);
       }
 
       if (cmdOrBus == 0) strip0.Show();
       else if (cmdOrBus == 1) strip1.Show();
       else if (cmdOrBus == 2) strip2.Show();
+      else if (cmdOrBus == 3) strip3.Show();
 
       isCleared = false;
       if (currentState != STATE_ACTIVE) {

@@ -1,7 +1,49 @@
 #include "platform/win/serial_port.h"
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <memory>
+#include <utility>
+
+namespace {
+
+std::string to_lower_ascii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+// Classifies a COM port using its SERIALCOMM registry device name (e.g. "\Device\USBSER001", "\Device\BthModem0")
+// so we skip Bluetooth RFCOMM ports that freeze CreateFileA for 5-15s on Windows, and probe USB CDC/UART ports first.
+// Returns priority: 0 = USB serial (Pico/ESP32), 1 = other physical/virtual port, -1 = skip (Bluetooth modem).
+int classify_com_port_priority(const std::string& reg_device_name, const std::string& port_name) {
+    std::string dev = to_lower_ascii(reg_device_name);
+    if (dev.empty()) {
+        char target[512]{};
+        if (QueryDosDeviceA(port_name.c_str(), target, sizeof(target)) != 0) {
+            dev = to_lower_ascii(target);
+        }
+    }
+
+    // Skip Bluetooth virtual serial ports — opening disconnected Bluetooth COM ports blocks 5-15 seconds!
+    if (dev.find("bthmodem") != std::string::npos || dev.find("btport") != std::string::npos) {
+        return -1;
+    }
+
+    // Prioritize USB CDC (RP2040 / ESP32 native USB) and USB-UART bridges (CP210x, FTDI, CH340)
+    if (dev.find("usbser") != std::string::npos ||
+        dev.find("silabser") != std::string::npos ||
+        dev.find("vcp") != std::string::npos ||
+        dev.find("ch34") != std::string::npos ||
+        dev.find("wchcdc") != std::string::npos) {
+        return 0;
+    }
+
+    return 1;
+}
+
+} // namespace
 
 WinSerialPort::WinSerialPort() = default;
 
@@ -61,7 +103,7 @@ bool WinSerialPort::open(const std::string& port_name, int baud_rate) {
     timeouts.ReadTotalTimeoutMultiplier = 0;
     timeouts.ReadTotalTimeoutConstant = 0;
     timeouts.WriteTotalTimeoutMultiplier = 0;
-    timeouts.WriteTotalTimeoutConstant = 100;
+    timeouts.WriteTotalTimeoutConstant = 80;
     SetCommTimeouts(h, &timeouts);
 
     PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
@@ -120,10 +162,10 @@ size_t WinSerialPort::read_available(uint8_t* out_buf, size_t max_len) {
 }
 
 std::vector<std::string> WinSerialPort::list_com_ports() {
-    std::vector<std::string> result;
+    std::vector<std::pair<int, std::string>> ranked;
     HKEY hkey = nullptr;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ, &hkey) != ERROR_SUCCESS) {
-        return result;
+        return {};
     }
 
     char val_name[256];
@@ -138,11 +180,22 @@ std::vector<std::string> WinSerialPort::list_com_ports() {
             break;
         }
         if (type == REG_SZ && data_len > 1) {
-            result.emplace_back(val_data);
+            std::string dev_name(val_name, name_len);
+            std::string port(val_data);
+            int prio = classify_com_port_priority(dev_name, port);
+            if (prio >= 0) {
+                ranked.emplace_back(prio, port);
+            }
         }
     }
     RegCloseKey(hkey);
-    std::sort(result.begin(), result.end());
+
+    std::sort(ranked.begin(), ranked.end());
+    std::vector<std::string> result;
+    result.reserve(ranked.size());
+    for (auto& item : ranked) {
+        result.push_back(std::move(item.second));
+    }
     return result;
 }
 
@@ -151,7 +204,7 @@ bool WinSerialPort::probe_port(const std::string& port_name, int baud_rate) {
     if (!ser.open(port_name, baud_rate)) {
         return false;
     }
-    Sleep(80);
+    Sleep(45);
     const uint8_t ping[5] = {0xAA, 0x55, 0xFF, 0x00, 0x00}; // CMD_DISCOVERY
     if (!ser.write_bytes(ping, sizeof(ping))) {
         return false;
@@ -160,7 +213,7 @@ bool WinSerialPort::probe_port(const std::string& port_name, int baud_rate) {
     std::string rx;
     uint8_t tmp[128];
     DWORD start = GetTickCount();
-    while ((GetTickCount() - start) < 350) {
+    while ((GetTickCount() - start) < 180) {
         size_t n = ser.read_available(tmp, sizeof(tmp));
         if (n > 0) {
             rx.append(reinterpret_cast<const char*>(tmp), n);
@@ -168,7 +221,7 @@ bool WinSerialPort::probe_port(const std::string& port_name, int baud_rate) {
                 return true;
             }
         }
-        Sleep(10);
+        Sleep(8);
     }
     return false;
 }

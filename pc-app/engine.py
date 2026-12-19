@@ -2,14 +2,19 @@ import ctypes
 import glob
 import json
 import os
+import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
 import numpy as np
 import serial
 import serial.tools.list_ports
-import subprocess
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CONFIG_PATH = os.path.join(BASE_DIR, "oscap_config.json")
+LINUX_BG_PIDFILE = "/tmp/oscap_background.pid"
 
 COLOR_ORDERS = {
     "RGB": [0, 1, 2],
@@ -36,10 +41,12 @@ CMD_DISCOVERY = 0xFF
 EVT_BUTTON_TOGGLE = 0x01
 DISCOVERY_SIGNATURE = b"OSCAP_V1"
 
+# Clean, empty out-of-the-box configuration when no oscap_config.json exists
 DEFAULT_CONFIG = {
+    "language": "en",
     "com_port": "AUTO",
     "baud_rate": 921600,
-    "target_fps": 165,
+    "target_fps": 60,
     "monitor_idx": 0,
     "brightness": 0.85,
     "smoothing": 0.35,
@@ -47,54 +54,17 @@ DEFAULT_CONFIG = {
     "sample_depth": 0.12,
     "color_calibration": {
         "gain_r": 1.0,
-        "gain_g": 0.92,
-        "gain_b": 0.80,
+        "gain_g": 1.0,
+        "gain_b": 1.0,
         "gamma_r": 1.0,
-        "gamma_g": 1.12,
-        "gamma_b": 1.08,
-        "hue_shift_warm": -6.0,
-        "hue_shift_cyan": 4.0,
-        "hue_shift_purple": 8.0,
+        "gamma_g": 1.0,
+        "gamma_b": 1.0,
+        "hue_shift_warm": 0.0,
+        "hue_shift_cyan": 0.0,
+        "hue_shift_purple": 0.0,
         "black_cutoff": 5.0,
     },
-    "strips": [
-        {
-            "name": "Top Beam (Section 1)",
-            "bus_id": 0,
-            "start_led": 15,
-            "end_led": 34,
-            "color_order": "RBG",
-            "reversed": False,
-            "x1": 0.0,
-            "y1": 0.04,
-            "x2": 1.0,
-            "y2": 0.04,
-        },
-        {
-            "name": "Right Edge (Section 2)",
-            "bus_id": 0,
-            "start_led": 35,
-            "end_led": 49,
-            "color_order": "RBG",
-            "reversed": False,
-            "x1": 0.97,
-            "y1": 0.0,
-            "x2": 0.97,
-            "y2": 1.0,
-        },
-        {
-            "name": "Left Edge (Section 3)",
-            "bus_id": 0,
-            "start_led": 0,
-            "end_led": 14,
-            "color_order": "RBG",
-            "reversed": True,
-            "x1": 0.03,
-            "y1": 0.021,
-            "x2": 0.03,
-            "y2": 1.0,
-        },
-    ],
+    "strips": [],
 }
 
 
@@ -155,6 +125,16 @@ class CTelemetry(ctypes.Structure):
     ]
 
 
+class CMonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("index", ctypes.c_int32),
+        ("width", ctypes.c_int32),
+        ("height", ctypes.c_int32),
+        ("is_primary", ctypes.c_int32),
+        ("name", ctypes.c_char * 64),
+    ]
+
+
 _LAST_DLL_LOAD_ERROR = ""
 
 
@@ -163,8 +143,7 @@ def _find_and_load_cpp_dll():
     global _LAST_DLL_LOAD_ERROR
     _LAST_DLL_LOAD_ERROR = ""
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.abspath(os.path.join(base_dir, ".."))
+    repo_root = os.path.abspath(os.path.join(BASE_DIR, ".."))
 
     if sys.platform == "win32":
         lib_names = ["oscap_core.dll"]
@@ -178,16 +157,15 @@ def _find_and_load_cpp_dll():
     for name in lib_names:
         candidates.extend(
             [
-                os.path.join(base_dir, name),
-                os.path.join(base_dir, "cpp-backend", "build", name),
-                os.path.join(base_dir, "cpp-backend", "loop", name),
-                os.path.join(base_dir, "cpp-backend", name),
-                os.path.join(base_dir, "build", name),
+                os.path.join(BASE_DIR, name),
+                os.path.join(BASE_DIR, "cpp-backend", "build", name),
+                os.path.join(BASE_DIR, "cpp-backend", "loop", name),
+                os.path.join(BASE_DIR, "cpp-backend", name),
+                os.path.join(BASE_DIR, "build", name),
                 os.path.join(repo_root, "build", name),
             ]
         )
-        # Also catch custom CMake build folders (e.g. build-linux, cmake-build-release)
-        for root_search in (os.path.join(base_dir, "cpp-backend"), base_dir, repo_root):
+        for root_search in (os.path.join(BASE_DIR, "cpp-backend"), BASE_DIR, repo_root):
             for match in glob.glob(os.path.join(root_search, "*build*", "**", name), recursive=True):
                 if match not in candidates:
                     candidates.append(match)
@@ -258,6 +236,10 @@ def _find_and_load_cpp_dll():
                     dll.oscap_get_backend_name.argtypes = [ctypes.c_void_p]
                     dll.oscap_get_backend_name.restype = ctypes.c_char_p
 
+                if hasattr(dll, "oscap_get_monitors"):
+                    dll.oscap_get_monitors.argtypes = [ctypes.POINTER(CMonitorInfo), ctypes.c_int32]
+                    dll.oscap_get_monitors.restype = ctypes.c_int32
+
                 return dll
             except Exception as e:
                 err_str = f"{dll_path}: {e}"
@@ -265,16 +247,17 @@ def _find_and_load_cpp_dll():
                 print(f"[OSCAP Native Library Load Error] {err_str}", file=sys.stderr)
 
     if not found_any_file:
-        expected_main = os.path.join(base_dir, lib_names[0])
+        expected_main = os.path.join(BASE_DIR, lib_names[0])
         _LAST_DLL_LOAD_ERROR = (
-            f"Native C++ library ({lib_names[0]}) niet gevonden.\n"
-            f"Verwachte locatie: {expected_main}\n"
-            f"Compileer eerst met: bash pc-app/cpp-backend/loop/build_linux.sh"
+            f"Native C++ library ({lib_names[0]}) was not found.\n"
+            f"Expected path: {expected_main}\n"
+            f"Build first with: bash pc-app/cpp-backend/loop/build_linux.sh"
             if sys.platform.startswith("linux")
-            else f"Native C++ library ({lib_names[0]}) niet gevonden in {base_dir}."
+            else f"Native C++ library ({lib_names[0]}) was not found in {BASE_DIR}.\n"
+            f"Build first with: pc-app\\cpp-backend\\loop\\build.bat"
         )
     else:
-        _LAST_DLL_LOAD_ERROR = "Gevonden maar kon niet geladen worden:\n" + "\n".join(load_errors)
+        _LAST_DLL_LOAD_ERROR = "Library file found but failed to load:\n" + "\n".join(load_errors)
 
     print(f"[OSCAP Warning] Falling back to Python stub:\n{_LAST_DLL_LOAD_ERROR}", file=sys.stderr)
     return None
@@ -299,27 +282,31 @@ def _normalize_port_for_platform(port_val: str) -> str:
     return p
 
 
-def load_config(path: str = "oscap_config.json") -> dict:
+def load_config(path: str = DEFAULT_CONFIG_PATH) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
         for k, v in DEFAULT_CONFIG.items():
             if k not in cfg:
-                cfg[k] = v
-        if "color_calibration" not in cfg:
+                cfg[k] = json.loads(json.dumps(v))
+        if "color_calibration" not in cfg or not isinstance(cfg["color_calibration"], dict):
             cfg["color_calibration"] = DEFAULT_CONFIG["color_calibration"].copy()
         else:
             for ck, cv in DEFAULT_CONFIG["color_calibration"].items():
                 if ck not in cfg["color_calibration"]:
                     cfg["color_calibration"][ck] = cv
+        if "strips" not in cfg or not isinstance(cfg["strips"], list):
+            cfg["strips"] = []
         cfg["com_port"] = _normalize_port_for_platform(str(cfg.get("com_port", "AUTO")))
+        if cfg.get("language") not in ("en", "nl"):
+            cfg["language"] = "en"
         return cfg
     except FileNotFoundError:
-        save_config(DEFAULT_CONFIG, path)
+        # Return an empty, unpopulated Studio configuration without writing personal defaults
         return json.loads(json.dumps(DEFAULT_CONFIG))
 
 
-def save_config(cfg: dict, path: str = "oscap_config.json") -> None:
+def save_config(cfg: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
@@ -327,44 +314,92 @@ def save_config(cfg: dict, path: str = "oscap_config.json") -> None:
 def list_candidate_ports() -> list[str]:
     ports = list(serial.tools.list_ports.comports())
     preferred_vids = {0x2E8A, 0x10C4, 0x1A86, 0x303A}
-    ports.sort(key=lambda p: (0 if p.vid in preferred_vids else 1, p.device))
-    return [p.device for p in ports]
+    filtered = []
+    for p in ports:
+        # Skip Windows Bluetooth virtual COM ports that stall CreateFile for 5-15 seconds
+        desc_low = f"{p.description or ''} {p.hwid or ''}".lower()
+        if sys.platform == "win32" and ("bluetooth" in desc_low or "bthenum" in desc_low):
+            continue
+        filtered.append(p)
+    filtered.sort(key=lambda p: (0 if p.vid in preferred_vids else 1, p.device))
+    return [p.device for p in filtered]
 
 
 def stop_background_daemon() -> None:
-    """Signals any running oscap_daemon.exe via Win32 Named Event to release the COM port."""
-    if sys.platform != "win32":
-        return
-    try:
-        kernel32 = ctypes.windll.kernel32
-        EVENT_MODIFY_STATE = 0x0002
-        h_event = kernel32.OpenEventA(EVENT_MODIFY_STATE, False, b"Local\\OSCAP_Stop_Daemon_Event")
-        if h_event:
-            kernel32.SetEvent(h_event)
-            kernel32.CloseHandle(h_event)
-            time.sleep(0.25)
-    except Exception:
-        pass
+    """Signals any running background OSCAP daemon/CLI service to release the serial port."""
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            EVENT_MODIFY_STATE = 0x0002
+            SYNCHRONIZE = 0x00100000
+            h_event = kernel32.OpenEventA(EVENT_MODIFY_STATE, False, b"Local\\OSCAP_Stop_Daemon_Event")
+            if h_event:
+                kernel32.SetEvent(h_event)
+                kernel32.CloseHandle(h_event)
+                # Poll until oscap_daemon.exe releases its single-instance mutex (typically <40ms)
+                deadline = time.perf_counter() + 1.5
+                while time.perf_counter() < deadline:
+                    h_mtx = kernel32.OpenMutexA(SYNCHRONIZE, False, b"Local\\OSCAP_Background_Daemon_Mutex")
+                    if not h_mtx:
+                        break
+                    kernel32.CloseHandle(h_mtx)
+                    time.sleep(0.02)
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        try:
+            if not os.path.isfile(LINUX_BG_PIDFILE):
+                return
+            with open(LINUX_BG_PIDFILE, "r", encoding="utf-8") as f:
+                pid_str = f.read().strip()
+            if not pid_str.isdigit():
+                return
+            pid = int(pid_str)
+            cmdline_path = f"/proc/{pid}/cmdline"
+            if os.path.isfile(cmdline_path):
+                with open(cmdline_path, "rb") as cf:
+                    cmd = cf.read().decode("utf-8", errors="ignore")
+                if "oscap_cli" in cmd:
+                    os.kill(pid, signal.SIGTERM)
+                    deadline = time.perf_counter() + 1.2
+                    while time.perf_counter() < deadline and os.path.exists(f"/proc/{pid}"):
+                        time.sleep(0.03)
+        except Exception:
+            pass
 
 
-def start_background_daemon() -> bool:
-    """Launches the lightweight C++ system-tray daemon (oscap_daemon.exe)."""
-    if sys.platform != "win32":
-        return False
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    daemon_path = os.path.join(base_dir, "oscap_daemon.exe")
-    if not os.path.isfile(daemon_path):
-        return False
-    DETACHED_PROCESS = 0x00000008
-    subprocess.Popen([daemon_path], cwd=base_dir, creationflags=DETACHED_PROCESS)
-    return True
+def start_background_daemon(target_fps: int | None = None, config_path: str = DEFAULT_CONFIG_PATH) -> bool:
+    """Launches the lightweight C++ background service on Windows or Linux."""
+    if sys.platform == "win32":
+        daemon_path = os.path.join(BASE_DIR, "oscap_daemon.exe")
+        if not os.path.isfile(daemon_path):
+            return False
+        DETACHED_PROCESS = 0x00000008
+        subprocess.Popen([daemon_path, "--start"], cwd=BASE_DIR, creationflags=DETACHED_PROCESS)
+        return True
+
+    if sys.platform.startswith("linux"):
+        script_path = os.path.join(BASE_DIR, "run_background_linux.sh")
+        if not os.path.isfile(script_path):
+            return False
+        fps_arg = str(int(target_fps)) if target_fps and target_fps > 0 else "60"
+        subprocess.Popen(
+            ["bash", script_path, fps_arg, config_path],
+            cwd=BASE_DIR,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+
+    return False
 
 
 class OscapEngine:
     """
     Unified OSCAP Engine Wrapper:
-    - Uses native C++ D3D11 GPU-downscaled backend (oscap_core.dll) when available
-    - Automatically falls back to Python capture loop if DLL is not compiled
+    - Uses native C++ GPU/X11/Wayland downscaled backend (oscap_core.dll / liboscap_core.so)
+    - Automatically falls back to Python serial stub if native library is not compiled
     """
 
     def __init__(self, config: dict, debug: bool = False):
@@ -381,7 +416,6 @@ class OscapEngine:
         self.on_sync_state_changed = None
         self.on_connection_changed = None
 
-        # Attempt to bind native C++ DLL / shared library
         self._dll = _find_and_load_cpp_dll()
         self.dll_load_error = _LAST_DLL_LOAD_ERROR
         self._cpp_handle = None
@@ -397,7 +431,6 @@ class OscapEngine:
         self._py_thread = None
         self._py_ser = None
         self._py_lock = threading.Lock()
-        self._py_prev_colors = {}
         self._last_debug_log = 0.0
 
     def _query_backend_name(self) -> str:
@@ -407,27 +440,60 @@ class OscapEngine:
                 return raw.decode("utf-8", errors="replace").replace("160x90", "160×90")
         return "C++ D3D11 GPU (160×90)" if sys.platform == "win32" else "C++ Linux Native (160×90)"
 
+    def get_monitors(self, fallback_res: tuple[int, int] = (1920, 1080)) -> list[dict]:
+        """Enumerates connected monitors and their native hardware resolutions."""
+        if self._dll is not None and hasattr(self._dll, "oscap_get_monitors"):
+            max_mons = 16
+            arr = (CMonitorInfo * max_mons)()
+            total = self._dll.oscap_get_monitors(arr, max_mons)
+            count = min(max_mons, max(0, int(total)))
+            if count > 0:
+                mons = []
+                for i in range(count):
+                    m = arr[i]
+                    name_str = m.name.decode("utf-8", errors="replace").strip() or f"Display {i + 1}"
+                    mons.append(
+                        {
+                            "index": int(m.index),
+                            "width": int(m.width),
+                            "height": int(m.height),
+                            "is_primary": bool(m.is_primary),
+                            "name": name_str,
+                        }
+                    )
+                return mons
+
+        return [
+            {
+                "index": 0,
+                "width": int(fallback_res[0]),
+                "height": int(fallback_res[1]),
+                "is_primary": True,
+                "name": "Display 1",
+            }
+        ]
+
     def push_config(self):
-        """Pushes current config, calibration, and strip layout into the C++ DLL immediately."""
+        """Pushes current config, calibration, and strip layout into the C++ library immediately."""
         if not self._cpp_handle:
             return
 
         cal = self.config.get("color_calibration", {})
         c_cal = CColorCalibration(
             gain_r=float(cal.get("gain_r", 1.0)),
-            gain_g=float(cal.get("gain_g", 0.92)),
-            gain_b=float(cal.get("gain_b", 0.80)),
+            gain_g=float(cal.get("gain_g", 1.0)),
+            gain_b=float(cal.get("gain_b", 1.0)),
             gamma_r=float(cal.get("gamma_r", 1.0)),
-            gamma_g=float(cal.get("gamma_g", 1.12)),
-            gamma_b=float(cal.get("gamma_b", 1.08)),
-            hue_shift_warm=float(cal.get("hue_shift_warm", -6.0)),
-            hue_shift_cyan=float(cal.get("hue_shift_cyan", 4.0)),
-            hue_shift_purple=float(cal.get("hue_shift_purple", 8.0)),
+            gamma_g=float(cal.get("gamma_g", 1.0)),
+            gamma_b=float(cal.get("gamma_b", 1.0)),
+            hue_shift_warm=float(cal.get("hue_shift_warm", 0.0)),
+            hue_shift_cyan=float(cal.get("hue_shift_cyan", 0.0)),
+            hue_shift_purple=float(cal.get("hue_shift_purple", 0.0)),
             black_cutoff=float(cal.get("black_cutoff", 5.0)),
         )
         c_cfg = CEngineConfig(
             baud_rate=int(self.config.get("baud_rate", 921600)),
-            target_fps=int(self.config.get("target_fps", 165)),
+            target_fps=int(self.config.get("target_fps", 60)),
             monitor_idx=int(self.config.get("monitor_idx", 0)),
             brightness=float(self.config.get("brightness", 0.85)),
             smoothing=float(self.config.get("smoothing", 0.35)),
@@ -475,12 +541,15 @@ class OscapEngine:
             if self.on_sync_state_changed:
                 self.on_sync_state_changed(cpp_active)
 
-        # Fetch latest preview buffers per active bus
         bus_max = {}
         for s in self.config.get("strips", []):
             b_id = int(s.get("bus_id", 0))
             m_idx = max(int(s.get("start_led", 0)), int(s.get("end_led", 0))) + 1
             bus_max[b_id] = max(bus_max.get(b_id, 0), m_idx)
+
+        if self.test_override is not None:
+            tb = int(self.test_override["bus_id"])
+            bus_max[tb] = max(bus_max.get(tb, 0), len(self.test_override["colors"]))
 
         for b_id, max_leds in bus_max.items():
             if max_leds <= 0:
@@ -498,7 +567,7 @@ class OscapEngine:
                 state_str = "ACTIVE" if self.sync_active else "IDLE"
                 print(
                     f"[OSCAP C++ | {state_str}] "
-                    f"FPS: {self.current_fps:.1f}/{self.config.get('target_fps', 165)} | "
+                    f"FPS: {self.current_fps:.1f}/{self.config.get('target_fps', 60)} | "
                     f"CPU: {self.telemetry.cpu_percent:.2f}% | "
                     f"RAM: {self.telemetry.ram_mb:.1f} MB | "
                     f"Frame: {self.telemetry.frame_time_ms:.2f} ms | "
@@ -584,11 +653,32 @@ class OscapEngine:
                 1 if raw else 0,
                 int(order_id),
             )
+            return
+
+        # Fallback direct serial test write
+        with self._py_lock:
+            if self._py_ser and self._py_ser.is_open:
+                idx_map = COLOR_ORDERS.get(color_order or "RGB", [0, 1, 2])
+                mapped = arr[:, idx_map]
+                payload = mapped.tobytes()
+                pkt = struct.pack(">BBBH", 0xAA, 0x55, int(bus_id), len(payload)) + payload
+                try:
+                    self._py_ser.write(pkt)
+                except Exception:
+                    pass
+                self.latest_preview[int(bus_id)] = arr
 
     def clear_test_override(self):
         self.test_override = None
         if self._cpp_handle:
             self._dll.oscap_clear_test_override(self._cpp_handle)
+            return
+        with self._py_lock:
+            if self._py_ser and self._py_ser.is_open:
+                try:
+                    self._py_ser.write(struct.pack(">BBBH", 0xAA, 0x55, CMD_STATE_SYNC, 1) + b"\x00")
+                except Exception:
+                    pass
 
     def destroy(self):
         self.disconnect()
@@ -652,8 +742,8 @@ class OscapEngine:
 
     def _py_start_sync(self) -> bool:
         print(
-            "[OSCAP Error] Live screen capture vereist de gecompileerde C++ backend "
-            "(liboscap_core.so op Linux / oscap_core.dll op Windows).",
+            "[OSCAP Error] Live screen capture requires the compiled C++ backend "
+            "(liboscap_core.so on Linux / oscap_core.dll on Windows).",
             file=sys.stderr,
         )
         if self.dll_load_error:
