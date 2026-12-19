@@ -5,7 +5,7 @@ I had an addressable RGB strip lying around in my room and wanted to sync it to 
 That's why I started **OSCAP**: a modular, zero-bottleneck Ambilight system designed to work with almost any PC setup.
 
 ### How It Works
-The concept is straightforward: instead of intercepting a video cable, a lightweight PC application reads the screen edges directly from GPU memory, processes and averages the colors, and streams the data to a microcontroller—either **wired via USB** or **wirelessly over Wi-Fi**. Down the road, I also plan to integrate **Home Assistant** so other smart lights in the room can join the sync.
+The concept is straightforward: instead of intercepting a video cable, a lightweight native **C++ capture engine** (Direct3D 11 DXGI on Windows; Wayland/PipeWire + X11/XShm on Linux) reads and downscales the screen edges to $160 \times 90$ directly from memory, applies HDR tone-mapping and per-channel color calibration, and streams the data at **921,600 baud** to a microcontroller—either **wired via USB** or (in future versions) **wirelessly over Wi-Fi**. Down the road, I also plan to integrate **Home Assistant** so other smart lights in the room can join the sync.
 
 ## Documentation
 
@@ -26,7 +26,7 @@ The concept is straightforward: instead of intercepting a video cable, a lightwe
 
 ### 100% Open-Source & DIY Friendly
 OSCAP is built for makers, gamers, and tinkerers. Everything you need to build, modify, or expand your own unit will be made publicly available in this repository:
-* **Source Code:** The full PC capture/visualizer software and microcontroller firmware.
+* **Source Code:** Cross-platform **C++ capture engine** (`oscap_core.dll` / `liboscap_core.so`), Windows system-tray daemon & Linux headless background service, **OSCAP Studio** (2D Spatial Zone Mapper, multi-monitor & portrait support, EN/NL UI, LED Zone Finder, 7-step color calibration), and microcontroller firmware (4 buses).
 * **Electronics & PCB Files:** Complete electrical schematics, Bill of Materials (BOM), and production-ready **Gerber files** so you can order the custom PCB yourself.
 * **3D Printable Enclosure:** Ready-to-print STL/3D CAD files for the OSCAP-Box housing.
 
@@ -45,14 +45,14 @@ Whether you want to build it on a breadboard or order custom PCBs and 3D-print t
   Release of the screen-capture and color-sampling engine, including system requirement benchmarks.
 * **v0.55 — New Engine & Engine Optimization (Completed)**
   Release of a new C++ engine that runs on minimal hardware and directly interacts with DXGI
-* **v0.6 — Linux Support (Completed)**
-  Porting the capture engine to Linux with auto detect for X11 or Wayland.
-* **v0.8 — Foolproof Hardware & 3D Enclosure (`/hardware`)**
+* **v0.6 — Cross-Platform Linux Support & Studio Upgrade (Completed)**
+  Ported the native C++ backend to Linux with automatic runtime detection for **Wayland/PipeWire** (incl. HDR 10-bit/FP16) and **X11/XShm**, added headless Linux background service support, **4-bus firmware & UI support**, multi-monitor & portrait rotation handling, EN/NL language toggle, middle-drag zone moving, and the interactive **LED Count & Zone Finder**.
+* **v0.8 — Foolproof Hardware & 3D Enclosure (`/hardware`) *(Current Focus)***
   Publication of the complete custom PCB design (Gerber files) and 3D-printable enclosure models.
-* **v0.9 - Testing Plug & Play software on different hardware and user friendliness**
-  Testing everything of the system and hardware before V1.0 is launched
-* **v1.0 — Plug & Play Release & 2D Room Visualizer**
-  Introduction of the 2D Room Visualizer GUI to visually map LED strips and address ranges, alongside background service / system-tray support.
+* **v0.9 — Beta Testing & Plug & Play Installers**
+  One-click Windows installer, `.uf2` Pico firmware flash, `%APPDATA%` / `~/.config` storage, rotating debug logs, and hardware/UX testing across different setups before v1.0.
+* **v1.0 — Plug & Play Release**
+  Final consumer-ready release with crash-only logging, polished installers, and full documentation.
 * **v1.1 — Wireless & Smart Home Ecosystem**
   Addition of wireless Wi-Fi streaming mode and Home Assistant integration so external smart lights can sync with the setup.
 * **v1.2 — Standalone Firmware & Third-Party Ecosystem Support**

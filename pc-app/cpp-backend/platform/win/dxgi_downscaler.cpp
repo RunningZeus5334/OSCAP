@@ -14,7 +14,8 @@ SamplerState linearSamp : register(s0);
 
 cbuffer Params : register(b0) {
     float2 invOutSize;
-    float2 pad;
+    int rotation;
+    float pad;
 };
 
 struct VSOut {
@@ -29,13 +30,24 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 
+float2 RotateUV(float2 uv) {
+    if (rotation == 2) {          // DXGI_MODE_ROTATION_ROTATE90
+        return float2(uv.y, 1.0f - uv.x);
+    } else if (rotation == 3) {   // DXGI_MODE_ROTATION_ROTATE180
+        return float2(1.0f - uv.x, 1.0f - uv.y);
+    } else if (rotation == 4) {   // DXGI_MODE_ROTATION_ROTATE270
+        return float2(1.0f - uv.y, uv.x);
+    }
+    return uv;
+}
+
 // 4-tap bilinear box filter (16 source pixels averaged per output pixel)
 float4 PSMain(VSOut inp) : SV_TARGET {
     float2 d = invOutSize * 0.25f;
-    float4 c0 = screenTex.Sample(linearSamp, inp.uv + float2(-d.x, -d.y));
-    float4 c1 = screenTex.Sample(linearSamp, inp.uv + float2( d.x, -d.y));
-    float4 c2 = screenTex.Sample(linearSamp, inp.uv + float2(-d.x,  d.y));
-    float4 c3 = screenTex.Sample(linearSamp, inp.uv + float2( d.x,  d.y));
+    float4 c0 = screenTex.Sample(linearSamp, RotateUV(inp.uv + float2(-d.x, -d.y)));
+    float4 c1 = screenTex.Sample(linearSamp, RotateUV(inp.uv + float2( d.x, -d.y)));
+    float4 c2 = screenTex.Sample(linearSamp, RotateUV(inp.uv + float2(-d.x,  d.y)));
+    float4 c3 = screenTex.Sample(linearSamp, RotateUV(inp.uv + float2( d.x,  d.y)));
     return (c0 + c1 + c2 + c3) * 0.25f;
 }
 )";
@@ -43,7 +55,7 @@ float4 PSMain(VSOut inp) : SV_TARGET {
 struct alignas(16) ShaderParams {
     float inv_out_w;
     float inv_out_h;
-    float pad0;
+    int32_t rotation;
     float pad1;
 };
 
@@ -222,10 +234,11 @@ bool DxgiGpuDownscaler::create_d3d_resources() {
     ShaderParams params{};
     params.inv_out_w = 1.0f / static_cast<float>(kOutWidth);
     params.inv_out_h = 1.0f / static_cast<float>(kOutHeight);
+    params.rotation = static_cast<int32_t>(DXGI_MODE_ROTATION_IDENTITY);
 
     D3D11_BUFFER_DESC cb_desc{};
     cb_desc.ByteWidth = sizeof(ShaderParams);
-    cb_desc.Usage = D3D11_USAGE_IMMUTABLE;
+    cb_desc.Usage = D3D11_USAGE_DEFAULT;
     cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 
     D3D11_SUBRESOURCE_DATA cb_init{};
@@ -295,7 +308,31 @@ bool DxgiGpuDownscaler::init_duplication(int monitor_idx) {
         Sleep(50);
         return false;
     }
-    return SUCCEEDED(hr);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    DXGI_OUTDUPL_DESC dupl_desc{};
+    duplication_->GetDesc(&dupl_desc);
+    rotation_ = dupl_desc.Rotation;
+    if (rotation_ < DXGI_MODE_ROTATION_IDENTITY || rotation_ > DXGI_MODE_ROTATION_ROTATE270) {
+        DXGI_OUTPUT_DESC odesc{};
+        if (SUCCEEDED(output->GetDesc(&odesc))) {
+            rotation_ = odesc.Rotation;
+        } else {
+            rotation_ = DXGI_MODE_ROTATION_IDENTITY;
+        }
+    }
+
+    if (cb_params_ && context_) {
+        ShaderParams params{};
+        params.inv_out_w = 1.0f / static_cast<float>(kOutWidth);
+        params.inv_out_h = 1.0f / static_cast<float>(kOutHeight);
+        params.rotation = static_cast<int32_t>(rotation_);
+        context_->UpdateSubresource(cb_params_.get(), 0, nullptr, &params, 0, 0);
+    }
+
+    return true;
 }
 
 CaptureStatus DxgiGpuDownscaler::grab_downscaled_frame(std::vector<uint8_t>& out_rgb, int timeout_ms) {

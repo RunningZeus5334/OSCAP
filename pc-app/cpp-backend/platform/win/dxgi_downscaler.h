@@ -60,6 +60,7 @@ private:
     bool init_duplication(int monitor_idx);
 
     int monitor_idx_ = -1;
+    DXGI_MODE_ROTATION rotation_ = DXGI_MODE_ROTATION_IDENTITY;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGIOutputDuplication> duplication_;

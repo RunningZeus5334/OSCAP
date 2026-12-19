@@ -1,92 +1,114 @@
-# Software Setup, Flashing & Configuration Guide — OSCAP (v0.3)
+# Software Setup, Flashing & Configuration Guide — OSCAP (v0.6)
 
 **Project documentation:** [README](../README.md) | [Hardware](hardware.md) | [Assembly & testing](hardware-setup.md) | [BOM](bom.md) | [Schematics (PDF)](Media/E-design.pdf) | [KiCad schematic source](../hardware/E-design/OSCAP/OSCAP.kicad_sch)
 
-This guide covers flashing the microcontroller firmware for the first time, configuring your monitor edges, LED counts, and color order, and starting the live screen-capture sync.
+This guide covers flashing the microcontroller firmware, compiling or running the native C++ backend on **Windows** and **Linux (Ubuntu)**, and configuring your LED zones in **OSCAP Studio**.
 
 ---
 
 ## Step 1: First-Time Firmware Flashing
 
-> **Important Power Requirement:** Because USB `VBUS` (+5V) is intentionally disconnected on the OSCAP-Box USB-C port (`J9`) to prevent back-feeding current into your PC, **your external 5V–24V power supply must be connected and turned ON (`SW3`) whenever flashing or running the controller.**
+> **Important Power Requirement:** On the official OSCAP-Box PCB (`J9`), USB `VBUS` (+5V) is intentionally disconnected to prevent back-feeding current into your PC. **Your external 5V–24V power supply must be connected and turned ON (`SW3`) whenever flashing or running on the PCB.**
 
 1. Install **Visual Studio Code** with the **PlatformIO IDE** extension.
-2. Clone or download the OSCAP repository and open the `/firmware` folder in VS Code.
-3. Connect the OSCAP-Box to your PC using a **USB data cable** (not a power-only charging cable):
-   * **ESP32-C3-DevKitM-1:** Plug into the onboard USB-C port (`J9`). To enter bootloader mode for the first flash, hold the **`BOOT` (`SW1`)** button, press and release **`RESET` (`SW2`)**, then release **`BOOT`**.
-   * **Raspberry Pi Pico (W / 2 / 2 W):** Plug directly into the Pico's own Micro-USB port. For the first flash, hold the Pico's **`BOOTSEL`** button while switching `SW3` ON.
-4. In the PlatformIO bottom toolbar, select your target environment (`[env:esp32]` or `[env:pico]`) and click **Upload** (`→`).
-5. Once uploaded, note the assigned **COM port** in Windows Device Manager (e.g., `COM3` or `COM10`).
+2. Clone or download the OSCAP repository and open `/firmware/PlatformIO` in VS Code.
+3. Connect your microcontroller via a **USB data cable**:
+   * **Raspberry Pi Pico (1 / W / 2 / 2 W):** Hold **`BOOTSEL`** while plugging in USB (or switching `SW3` ON), then upload via PlatformIO (`[env:pico]`).
+   * **ESP32-C3-DevKitM-1:** Hold **`BOOT` (`SW1`)**, press and release **`RESET` (`SW2`)**, then release **`BOOT`**.
+4. Once uploaded, the status LED turns **Red** (*No Connection / Waiting for PC*). All **4 LED buses** (`Bus 0`–`Bus 3`) are active out of the box:
+   * **Pico:** `GP2` (Bus 0), `GP3` (Bus 1), `GP4` (Bus 2), `GP5` (Bus 3)
+   * **ESP32-C3:** `IO0` (Bus 0), `IO1` (Bus 1), `IO2` (Bus 2), `IO3` (Bus 3)
 
 ---
 
-## Step 2: Installing the PC Capture Application
+## Step 2: Building & Installing the PC Application
 
-1. Open a terminal in the `/pc-app` directory of the repository.
-2. Create and activate a Python virtual environment, then install the required dependencies:
+### Option A — Windows 10 / 11
 
-```bash
-cd pc-app
-python -m venv .venv
-.venv\Scripts\activate
-pip install bettercam numpy pyserial
-```
+Pre-compiled binaries (`oscap_core.dll`, `oscap_daemon.exe`) are loaded automatically if present in `pc-app/`. To compile them yourself:
+1. Install **WinLibs (MinGW-w64 GCC)** (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`).
+2. Run the static build script:
+   ```bat
+   pc-app\cpp-backend\loop\build.bat
+   ```
+3. Set up the Python environment for **OSCAP Studio**:
+   ```powershell
+   cd pc-app
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install numpy pyserial
+   python visualizer_gui.py
+   ```
+
+### Option B — Linux (Ubuntu 22.04 / 24.04 — Wayland & X11)
+
+1. Install build tools, PipeWire/Wayland + X11 development headers, and Python Tkinter:
+   ```bash
+   sudo apt update
+   sudo apt install -y \
+     git build-essential cmake pkg-config \
+     libpipewire-0.3-dev libglib2.0-dev \
+     libx11-dev libxext-dev libxrandr-dev \
+     python3 python3-venv python3-pip python3-tk
+   ```
+2. Grant serial port access & prevent `ModemManager` from interfering with your Pico/ESP32:
+   ```bash
+   sudo usermod -aG dialout $USER
+   sudo tee /etc/udev/rules.d/99-oscap.rules > /dev/null << 'EOF'
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+   EOF
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   ```
+   *(Unplug and re-plug your controller after running this.)*
+3. Build `liboscap_core.so` & `oscap_cli` (and verify Python loading):
+   ```bash
+   bash pc-app/cpp-backend/loop/build_linux.sh
+   ```
+4. Start **OSCAP Studio**:
+   ```bash
+   cd pc-app
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install numpy pyserial
+   python3 visualizer_gui.py
+   ```
 
 ---
 
-## Step 3: Configuring Screen, Edges, LED Count & Color Order
+## Step 3: Configuring Your Setup in OSCAP Studio
 
-Open the capture configuration/script in `/pc-app` (e.g., `poc_ambilight.py` or your config file) and set the parameters matching your physical setup:
+OSCAP Studio starts completely clean when no `oscap_config.json` exists yet:
 
-### 1. Connection & Display Selection
-* **`COM_PORT`:** Set to the serial port of your OSCAP controller (e.g., `"COM10"`).
-* **`TARGET_FPS`:** Match your desired update rate (default `60` FPS; supports `120+` FPS via Windows DXGI).
-* **Target Monitor (`display_idx`):** If you have a multi-monitor setup, specify which screen `bettercam.create(output_color="RGB", output_idx=0)` should capture (`0` = primary monitor, `1` = secondary monitor, etc.).
-
-### 2. Screen Edge & Sampling Depth
-* **Edge Selection:** Define which screen edge(s) each LED strip follows:
-  * **Top Edge:** `frame[0:int(height * SAMPLE_DEPTH), :, :]`
-  * **Bottom Edge:** `frame[int(height * (1 - SAMPLE_DEPTH)):height, :, :]`
-  * **Left Edge:** `frame[:, 0:int(width * SAMPLE_DEPTH), :]`
-  * **Right Edge:** `frame[:, int(width * (1 - SAMPLE_DEPTH)):width, :]`
-* **`SAMPLE_DEPTH`:** Percentage of the screen border sampled for color averaging (recommended: `0.10` = 10% of screen width/height).
-* **Direction (`reversed`):** Flip the array (`led_colors[::-1]`) if your LED strip starts from the opposite corner of the screen edge.
-
-### 3. LED Count & Brightness
-* **`NUM_LEDS`:** Set the exact number of addressable LEDs (or IC pixels) connected to the active bus (e.g., `50` or `60`).
-* **`BRIGHTNESS`:** Value between `0.0` and `1.0` (e.g., `0.8` or `1.0` when powered via your external 5V–24V power supply).
-
-### 4. LED Strip Color Order (RGB / GRB / BRG)
-Different LED strip chipsets expect color channels in different byte orders. If red, green, or blue appear swapped on your strip, reorder the NumPy columns right before building the packet:
-* **Standard RGB:** `led_colors = led_colors[:, [0, 1, 2]]`
-* **GRB (WS2812B / SK6812):** `led_colors = led_colors[:, [1, 0, 2]]`
-* **BRG (12V WS2811 / Eurodomest):** `led_colors = led_colors[:, [2, 0, 1]]`
+1. **Language (`EN` / `NL`):** Switch between English and Nederlands in the top bar.
+2. **Display Selection:** Choose your target monitor (supports landscape, ultrawide, and rotated **portrait** screens automatically).
+3. **Find Your LEDs (`🔍 LED Count & Zone Finder`):**
+   * Select **Bus 0–3** and use `-10`, `-1`, `+1`, `+10` on **Start LED** and **End LED** to light up your physical strip (Start = Green, Middle = White, End = Red) and verify exact LED addresses.
+   * Click **Create New Zone** or **Apply to Selected Zone**.
+4. **2D Spatial Mapping:**
+   * Drag the **Green (Start)** or **Red (End)** handles to resize a strip, or drag the **middle diamond** to move the entire strip at once.
+   * Use **Snap To** buttons (`Top`, `Bottom`, `Left`, `Right`) for instant alignment.
+5. **Color Order & 7-Step Calibration:**
+   * Click **Auto-Detect Order** (`RGB`, `RBG`, `GRB`, `GBR`, `BRG`, `BGR`).
+   * Use **Open 7-Step Color Calibration Studio** to fine-tune white balance, gamma, selective hues, and black shadow cutoff.
+6. **Background Mode (`⬇ Background Service`):**
+   * **Windows:** Closes Studio and launches `oscap_daemon.exe` in your system tray (< 15 MB RAM).
+   * **Linux:** Closes Studio and launches `oscap_cli` headless with your configured Studio FPS cap and `oscap_config.json`.
 
 ---
 
-## Step 4: USB Serial Protocol Reference (v0.1 / v0.3)
+## Step 4: USB Serial Protocol Reference (`OSCAP_V1`)
 
-The PC application streams raw LED frames at **921,600 baud** using a compact binary packet format designed for multi-bus control:
+The C++ engine streams binary frames at **921,600 baud** using a 5-byte header:
 
 | Byte Offset | Field | Value / Description |
 | :--- | :--- | :--- |
-| `0` | **Header Byte 1** | `0xAA` (Start-of-frame sync byte 1) |
-| `1` | **Header Byte 2** | `0x55` (Start-of-frame sync byte 2) |
-| `2` | **Bus ID** | `0`, `1`, `2`, or `3` (Routes data to output terminal `J1`–`J4`) |
+| `0` | **Header Byte 1** | `0xAA` |
+| `1` | **Header Byte 2** | `0x55` |
+| `2` | **Command / Bus ID** | `0x00`–`0x03`: LED Bus 0–3 \| `0xFD`: State Sync \| `0xFE`: Keepalive \| `0xFF`: Discovery \| `0x01` (MCU→PC): Button Toggle |
 | `3 – 4` | **Payload Length** | 16-bit big-endian unsigned integer (`NUM_LEDS × 3` bytes) |
-| `5 ... N` | **Color Data** | Raw 8-bit channel bytes (`[C0_0, C1_0, C2_0, C0_1, C1_1, C2_1, ...]`) |
+| `5 ... N` | **Payload** | Raw channel bytes (`[C0_0, C1_0, C2_0, ...]`) |
 
-> **Automatic Fail-Safe:** If the microcontroller receives no valid packets for **3 seconds** (e.g., when closing the app or putting the PC to sleep), all 4 LED buses automatically clear to black.
-
----
-
-## Step 5: Starting the Live Sync
-
-1. Ensure the OSCAP-Box external power supply is connected and **`SW3` is ON**.
-2. Run the capture script from your activated virtual environment:
-
-```bash
-python visualizer_gui.py    
-```
-
-3. Your LED strip will immediately mirror the colors along your configured screen edge. Press **`Ctrl + C`** in the terminal to cleanly shut down the sync and turn off all LEDs.
+> **Automatic Fail-Safe:** If the microcontroller receives no packets or keepalives for **3000 ms**, all 4 LED buses automatically clear to black and the status LED returns to **Red**.

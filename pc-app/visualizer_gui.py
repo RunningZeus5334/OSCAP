@@ -1244,6 +1244,7 @@ class OscapVisualizerApp:
 
         self._configure_ttk_theme()
         self._refresh_monitors_data()
+        self._update_monitor_canvas_rect()
         self._build_ui()
         self._refresh_strip_list()
         self._load_strip_to_form()
@@ -1321,6 +1322,27 @@ class OscapVisualizerApp:
             if m["index"] == idx:
                 return m
         return self.monitors[0]
+
+    def _update_monitor_canvas_rect(self):
+        """Scales the 2D monitor frame to match the selected display's aspect ratio (landscape or portrait)."""
+        mon_info = self._current_monitor_info()
+        mw = max(1, int(mon_info.get("width", 1920)))
+        mh = max(1, int(mon_info.get("height", 1080)))
+
+        max_box_w = 560.0
+        max_box_h = 285.0
+        scale = min(max_box_w / mw, max_box_h / mh)
+
+        disp_w = max(90, int(round(mw * scale)))
+        disp_h = max(90, int(round(mh * scale)))
+
+        center_x = self.canvas_w * 0.5
+        center_y = 192.0  # Leaves room above for top labels and below for monitor stand
+
+        self.mon_x0 = int(round(center_x - disp_w * 0.5))
+        self.mon_y0 = int(round(center_y - disp_h * 0.5))
+        self.mon_x1 = self.mon_x0 + disp_w
+        self.mon_y1 = self.mon_y0 + disp_h
 
     def _configure_ttk_theme(self):
         style = ttk.Style()
@@ -2034,6 +2056,7 @@ class OscapVisualizerApp:
         return f"#{mean_rgb[0]:02x}{mean_rgb[1]:02x}{mean_rgb[2]:02x}"
 
     def _redraw_canvas(self):
+        self._update_monitor_canvas_rect()
         self.canvas.delete("all")
 
         # 1. Architectural dot-grid background
@@ -2088,21 +2111,25 @@ class OscapVisualizerApp:
         )
 
         mon_info = self._current_monitor_info()
+        disp_w = self.mon_x1 - self.mon_x0
         disp_header = (
             self.tr("primary_display")
             if mon_info.get("is_primary")
             else self.tr("display_n", n=mon_info["index"] + 1)
         )
         clean_mon_name = self._clean_monitor_name(mon_info)
-        if clean_mon_name:
+        if clean_mon_name and disp_w >= 240:
             disp_header = f"{disp_header}  •  {clean_mon_name}"
+
+        header_font_sz = 11 if disp_w >= 240 else 9
+        sub_font_sz = 10 if disp_w >= 240 else 8
 
         self.canvas.create_text(
             mid_x,
             mid_y - 12,
             text=disp_header,
             fill="#64748B",
-            font=("Segoe UI", 11, "bold"),
+            font=("Segoe UI", header_font_sz, "bold"),
         )
         self.canvas.create_text(
             mid_x,
@@ -2114,7 +2141,7 @@ class OscapVisualizerApp:
                 fps=self.config.get("target_fps", 60),
             ),
             fill=ACCENT_CYAN if self.engine.sync_active else "#475569",
-            font=("Consolas", 10, "bold"),
+            font=("Consolas", sub_font_sz, "bold"),
         )
 
         if not self.config["strips"]:

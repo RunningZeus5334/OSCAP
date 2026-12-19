@@ -60,7 +60,11 @@ inline float clampf(float v, float lo, float hi) {
 
 inline void sleep_ms(int ms) {
     if (ms > 0) {
+#ifdef _WIN32
+        Sleep(static_cast<DWORD>(ms));
+#else
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
     }
 }
 
@@ -606,9 +610,15 @@ struct OscapEngineHandle {
             double target_interval = 1.0 / static_cast<double>(target_fps);
             double elapsed = std::chrono::duration<double>(Clock::now() - loop_start).count();
             double remaining = target_interval - elapsed;
+#ifdef _WIN32
+            if (remaining > 0.0025) {
+                Sleep(static_cast<DWORD>((remaining - 0.0015) * 1000.0));
+            }
+#else
             if (remaining > 0.0015) {
                 std::this_thread::sleep_for(std::chrono::duration<double>(remaining - 0.001));
             }
+#endif
             while (std::chrono::duration<double>(Clock::now() - loop_start).count() < target_interval) {
                 cpu_relax();
             }
